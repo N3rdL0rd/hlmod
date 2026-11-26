@@ -53,14 +53,18 @@ hlmod aims to be a truly generic, easy-to-use Hashlink modding framework that Ju
 - [x] TCP / socket REPL for interactive live inspection and runtime testing
 - [ ] Deep crashlink integration: realtime bytecode poking and mid-function opcode patching
 - [ ] Cleaner extension points for game-specific base mods and helper libraries
+- [x] Per-mod persistent storage, mod-owned scheduler, mod-attributed logging
 - [ ] Better packaging and release ergonomics for mods, stubs, and framework updates
 - [ ] Generic Heaps.IO base library (`heapsmod`) across all Shiro / Motion Twin games:
   - [x] `hxd.fs.FileSystem` loose-file overlay (`mods/heaps`), transparent regardless of `initEmbed`/`initLocal`/`initPak`
-  - [ ] CastleDB table inspection, diffing and runtime patching
+  - [x] CastleDB table inspection, diffing and runtime patching (`heaps.cdb`)
+  - [x] `.pak` read/write, resource transforms, frame events, and `tools/res.py`
   - [ ] Generic `hxbit` save-game serialization hooks
 - [ ] Game-specific base libraries:
-  - [ ] Dead Cells (`dcmod`)
-    - [ ] Custom weapon subsystem
+  - [x] Dead Cells (`dcmod`) base library: startup, data.cdb, localisation, per-slot data, console and options-menu rows verified in-game; hero/run/save events and the weapon registry beyond the tutorial still need live verification (see the roadmap)
+    - [ ] Dedicated Mods options section and pause-menu buttons
+
+See [`docs/roadmap.md`](docs/roadmap.md) for the detailed list of known shortfalls and what is verified.
 
 ## Installation
 
