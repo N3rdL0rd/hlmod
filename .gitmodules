@@ -16,3 +16,7 @@
 [submodule "hldiscord"]
 	path = hldiscord
 	url = https://github.com/N3rdL0rd/hldiscord
+[submodule "vendor/crashlink"]
+	path = vendor/crashlink
+	url = https://github.com/N3rdL0rd/crashlink.git
+	branch = main
