@@ -1,0 +1,45 @@
+# Dead Cells: libs.Delayer.addMs without re-sorting the whole queue.
+# Same fix as delayer-addf.hlpatch (see it for the full story): addMs and addS
+# carry their own copy of "push, then sort everything".
+id:       dcmod.delayer-addms
+target:   libs.Delayer.addMs
+expect:   sha1:b66e3e205c4e5cac2da703451532649fe5a41685
+requires: optional
+note:     Insert into the delayer queue instead of re-sorting it
+---
+.regs+ @prim(array) @prim(i32) @prim(i32) @prim(i32) @prim(dyn) @prim(dyn) @type(libs._Delayer.Task) @type(libs._Delayer.Task) @prim(f64) @prim(f64) @prim(i32)
+.ops
+    # unchanged: build the task (due = now + ms / 1000 * fps) and push it
+    GetThis reg5, 0
+    NullCheck reg5
+    New reg6
+    GetThis reg7, 1
+    Float reg9, 1000.0
+    SDiv reg8, reg3, reg9
+    GetThis reg9, 2
+    Mul reg8, reg8, reg9
+    Add reg7, reg7, reg8
+    Call4 reg10, @fn(libs._Delayer.$Task.__constructor__), reg6, reg1, reg7, reg2
+    Call2 reg4, @fn(hl.types.ArrayObj.push), reg5, reg6
+    # new: bubble the pushed task left while strictly earlier than its predecessor
+    # reg14 = native array, reg15 = i, reg22 = the task's due time
+    Field reg14, reg5, 1
+    Int reg16, 0
+    Int reg24, 1
+    Sub reg15, reg4, reg24
+    GetArray reg19, reg14, reg15
+    SafeCast reg20, reg19
+    Field reg22, reg20, 0
+    .label L100
+    JSLte reg15, reg16, L200
+    Sub reg17, reg15, reg24
+    GetArray reg18, reg14, reg17
+    SafeCast reg21, reg18
+    Field reg23, reg21, 0
+    JNotLt reg22, reg23, L200
+    SetArray reg14, reg15, reg18
+    Mov reg15, reg17
+    JAlways L100
+    .label L200
+    SetArray reg14, reg15, reg19
+    Ret reg10

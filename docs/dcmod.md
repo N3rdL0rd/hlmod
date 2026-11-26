@@ -84,6 +84,14 @@ The game's debug console (`Ctrl+Shift+F1`) accepts your own commands:
 strings, and an exception prints to the console instead of reaching the game.
 `console.log(text)` prints a line.
 
+## Performance patches
+
+dcmod ships [bytecode patches](./bytecode-patches.md) that always apply (there is
+no setting): the `Delayer.addF`/`addMs`/`addS` fix for the Panchaku combo lag
+spike. They are applied before the game starts, cached after the first launch
+(which takes about 16 s once), and skipped with a loud message if a game update
+changes the functions they target.
+
 ## Settings
 
 Stored in `hlmod.toml` under `[dcmod]`: `remove_news`, `hide_controller_warning`,
