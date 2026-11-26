@@ -109,8 +109,9 @@ class InstallFilesTests(unittest.TestCase):
             open(os.path.join(extract_dir, name), "w").close()
         for name in ("hlobj.py", "hlobj.pyi", "hlvalues.py", "hlmod.pyi"):
             open(os.path.join(ex_mods, name), "w").close()
-        os.makedirs(os.path.join(ex_mods, "modcore"))
-        open(os.path.join(ex_mods, "modcore", "__init__.py"), "w").close()
+        for package in ("modcore", "heaps"):
+            os.makedirs(os.path.join(ex_mods, package))
+            open(os.path.join(ex_mods, package, "__init__.py"), "w").close()
         return extract_dir
 
     def test_preserves_pre_existing_user_mods(self):
@@ -125,7 +126,7 @@ class InstallFilesTests(unittest.TestCase):
 
             installed = sorted(os.listdir(mods_dir))
             self.assertIn("my_custom_mod.py", installed)
-            for name in ("hlobj.py", "hlobj.pyi", "hlvalues.py", "hlmod.pyi", "modcore"):
+            for name in ("hlobj.py", "hlobj.pyi", "hlvalues.py", "hlmod.pyi", "modcore", "heaps"):
                 self.assertIn(name, installed)
 
     def test_reinstall_still_preserves_user_mods(self):
