@@ -1,7 +1,16 @@
 """Dead Cells notifications published by the core's native hook bridges.
 
-These describe logical game updates, not render frames or elapsed seconds.
-Subscriptions are owned by the subscribing mod and removed when it unloads.
+Subscribe with `@events.<name>.listen()`; subscriptions are owned by the
+subscribing mod and removed when it unloads. A listener that raises is logged
+and never stops other mods' listeners (see `modcore.Event`).
+
+Dead Cells has two kinds of "game": the *process* (`Boot`, alive from launch
+to exit) and a *run* (`pr.Game`, created every time a run or the hub is
+entered and disposed when it ends). The event names keep them apart.
+
+Startup order: `before_init` -> `assets_ready` -> `game_init` -> `game_ready`,
+with `data_loaded` firing when the game parses `data.cdb` (and again if it
+reloads it). Everything after is per run and per hero.
 """
 from __future__ import annotations
 
@@ -10,15 +19,62 @@ from typing import TYPE_CHECKING
 from modcore import Event
 
 if TYPE_CHECKING:
+    from stubs import Boot
+    from stubs.en import Hero
     from stubs.pr import Game
     from stubs.ui import Console
+    from stubs import User
 
 
-game_update: Event[[Game]] = Event("dcmod.game_update")
-"""Emitted after each successful ``pr.Game.update`` call."""
+# -- process lifecycle ------------------------------------------------------
 
-game_post_update: Event[[Game]] = Event("dcmod.game_post_update")
-"""Emitted after each successful ``pr.Game.postUpdate`` call."""
+before_init: Event[[]] = Event("dcmod.before_init")
+"""Earliest Haxe point (`Boot.main`), before the game mounts `res.pak`. Only
+useful for work that must precede everything; most mods want `assets_ready`."""
 
 console_ready: Event[[Console]] = Event("dcmod.console_ready")
 """Emitted once a native console has been initialized and activated."""
+
+# -- runs -------------------------------------------------------------------
+
+run_started: Event[[Game]] = Event("dcmod.run_started")
+"""A `pr.Game` (a run or the hub) was constructed and initialised."""
+
+run_ended: Event[[Game]] = Event("dcmod.run_ended")
+"""A `pr.Game` is about to be disposed. Its state is still intact."""
+
+game_update: Event[[Game]] = Event("dcmod.game_update")
+"""Emitted after each successful ``pr.Game.update`` call (gameplay only)."""
+
+game_post_update: Event[[Game]] = Event("dcmod.game_post_update")
+"""Emitted after each successful ``pr.Game.postUpdate`` call (gameplay only)."""
+
+# -- hero -------------------------------------------------------------------
+
+hero_ready: Event[[Hero]] = Event("dcmod.hero_ready")
+"""The hero is awake in a level (`Hero.wakeup` returned): it has a position,
+a level and a team. `Hero.init` itself runs twice per hero and its first call
+is a half-built hero; this is the event you want."""
+
+hero_update: Event[[Hero]] = Event("dcmod.hero_update")
+"""Once per frame after the hero's `postUpdate`."""
+
+hero_dispose: Event[[Hero]] = Event("dcmod.hero_dispose")
+"""The hero is about to be disposed."""
+
+# -- saves ------------------------------------------------------------------
+
+save_loaded: Event[[User]] = Event("dcmod.save_loaded")
+"""A save was read for the current slot (not emitted for an empty slot)."""
+
+before_save: Event[[User]] = Event("dcmod.before_save")
+"""The game is about to write the current slot."""
+
+after_save: Event[[User]] = Event("dcmod.after_save")
+"""The game wrote the current slot. `dcmod.saves` data was flushed just before."""
+
+save_copied: Event[[int, int]] = Event("dcmod.save_copied")
+"""A slot was copied: ``(from_slot, to_slot)``. `dcmod.saves` data already followed."""
+
+save_deleted: Event[[int]] = Event("dcmod.save_deleted")
+"""A slot's save file was deleted; its `dcmod.saves` data went with it."""
