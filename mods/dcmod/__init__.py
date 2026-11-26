@@ -3,13 +3,13 @@ MOD_INFO = {
     "name": "Dead Cells core for hlmod",
     "description": "Core utilities for modding Dead Cells.",
     "version": "0.0.1",
-    "dependencies": ["modcore"],
+    "dependencies": ["modcore", "heaps"],
     "enabled": True
 }
 
 from hlmod import assert_code_sha
 from modcore import load_all_stubs
-from . import events, hooks
+from . import console, data, events, hooks, lang, menu, saves, weapons
 from .settings import settings as settings
 from .util import *
 

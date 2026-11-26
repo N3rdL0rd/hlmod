@@ -68,9 +68,10 @@ class Settings:
 
     __slots__ = ("section",)
 
-    predictable_stamp = _Setting(True, "Return a fixed value from "
-                                 "`tools.PakUtils.getPakStampHash`, so changes to the game's "
-                                 "version info don't invalidate your paks.")
+    predictable_stamp = _Setting(False, "Return a fixed value from "
+                                 "`tools.PakUtils.getPakStampHash`. Off by default: the fixed value "
+                                 "belongs to one game build, and on any other the game rejects its own "
+                                 "`res.pak` and cannot start. Turn it on only for that build.")
     ingame_logs = _Setting(True, "Mirror dcmod and other mods' `log()` output into the "
                            "in-game debug console.")
     log_color = _Setting(0xFFFFFF, "Default color for mods' debug messages.")
@@ -80,6 +81,10 @@ class Settings:
                            "right corner of the main menu.")
     hide_controller_warning = _Setting(True, "Hide the \"we recommend playing with a "
                                        "controller\" warning on the main menu.")
+
+    skip_logos = _Setting(True, "Skip the studio logo splash screens at startup.")
+    block_score_submission = _Setting(True, "Never submit scores to the online leaderboards "
+                                      "(modded runs would pollute them).")
 
     def __init__(self) -> None:
         # An explicit name, not the implicit `current_mod()` one, so importing

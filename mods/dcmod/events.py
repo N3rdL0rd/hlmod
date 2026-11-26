@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from heaps.events import frame as _heaps_frame
 from modcore import Event
 
 if TYPE_CHECKING:
@@ -31,6 +32,25 @@ if TYPE_CHECKING:
 before_init: Event[[]] = Event("dcmod.before_init")
 """Earliest Haxe point (`Boot.main`), before the game mounts `res.pak`. Only
 useful for work that must precede everything; most mods want `assets_ready`."""
+
+assets_ready: Event[[]] = Event("dcmod.assets_ready")
+"""`res.pak` is mounted and `hxd.Res` can load files. `data.cdb` has not been
+parsed yet - register `dcmod.data` patches before this point."""
+
+game_init: Event[[Boot]] = Event("dcmod.game_init")
+"""The engine is up (`Boot.init` returned): window, `s2d` and controller are valid."""
+
+game_ready: Event[[Boot]] = Event("dcmod.game_ready")
+"""`Main` has been constructed (`Boot.endInit` returned); the game is about to
+show its logo and title screen."""
+
+data_loaded: Event[[]] = Event("dcmod.data_loaded")
+"""The game finished parsing `data.cdb`; `stubs.Data.*` tables are populated.
+Fires again whenever the game reloads its data."""
+
+frame: Event[[]] = _heaps_frame
+"""Every engine frame, including pause, loading and the title screen
+(re-exported from `heaps.events`)."""
 
 console_ready: Event[[Console]] = Event("dcmod.console_ready")
 """Emitted once a native console has been initialized and activated."""
@@ -63,6 +83,9 @@ hero_dispose: Event[[Hero]] = Event("dcmod.hero_dispose")
 """The hero is about to be disposed."""
 
 # -- saves ------------------------------------------------------------------
+
+save_loading: Event[[]] = Event("dcmod.save_loading")
+"""The game is about to read the current slot."""
 
 save_loaded: Event[[User]] = Event("dcmod.save_loaded")
 """A save was read for the current slot (not emitted for an empty slot)."""
