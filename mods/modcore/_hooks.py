@@ -1,14 +1,16 @@
 """One native dispatcher per function, composed from removable Python hooks."""
 
+import logging
 from collections.abc import Sequence
 from importlib import import_module
 from inspect import Parameter, Signature, signature
 from typing import Any, Callable, Generic, ParamSpec, TypeVar
 
-from ._lifecycle import Mod, Registration, _activate
+from ._lifecycle import Mod, Registration, _activate, current_mod
 
 P = ParamSpec("P")
 R = TypeVar("R")
+_log = logging.getLogger("modcore.hooks")
 
 
 class HookContext(Generic[P, R]):
@@ -19,16 +21,30 @@ class HookContext(Generic[P, R]):
         self._snapshot = snapshot
         self._index = index
         self._target_signature = target_signature
+        # What `safe` hooks need to know to recover from a failing callback.
+        self._continued = False
+        self._continued_failed = False
+        self._continued_result: Any = None
 
     def call_next(self, /, *args: P.args, **kwargs: P.kwargs) -> R:
         if kwargs:
             args = self._positional_args(args, kwargs)
-        return _invoke(self.findex, self._native, self._snapshot, self._index, args)
+        return self._continue(lambda: _invoke(self.findex, self._native, self._snapshot, self._index, args))
 
     def call_original(self, /, *args: P.args, **kwargs: P.kwargs) -> R:
         if kwargs:
             args = self._positional_args(args, kwargs)
-        return self._native.call_original(*args)
+        return self._continue(lambda: self._native.call_original(*args))
+
+    def _continue(self, run: Callable[[], Any]) -> Any:
+        self._continued = True
+        try:
+            result = run()
+        except BaseException:
+            self._continued_failed = True
+            raise
+        self._continued_result = result
+        return result
 
     def _positional_args(self, args: tuple, kwargs: dict) -> tuple:
         if self._target_signature is None:
@@ -47,6 +63,18 @@ def _invoke(findex: int, native: Any, snapshot: tuple, index: int, args: tuple):
     with _activate(registration.owner):
         try:
             return callback(context, *args)
+        except Exception as error:
+            owner = registration.owner.id if registration.owner is not None else "<unowned>"
+            # An exception that came out of the rest of the chain (the game,
+            # or another mod) is not this callback's to swallow.
+            if registration.safe and not context._continued_failed:
+                _log.error("Hook on findex %d from mod %r failed and was skipped", findex, owner,
+                           exc_info=error)
+                if context._continued:
+                    return context._continued_result
+                return context.call_next(*args)
+            error.add_note(f"Hook findex {findex}, mod {owner!r}")
+            raise
         except BaseException as error:
             owner = registration.owner.id if registration.owner is not None else "<unowned>"
             error.add_note(f"Hook findex {findex}, mod {owner!r}")
@@ -92,15 +120,76 @@ def _targets(target, native) -> tuple[int, ...]:
     return tuple(dict.fromkeys(indices))
 
 
+class UnhookableTarget(TypeError):
+    """The function cannot be hooked from Python as written."""
+
+
+def _check_hookable(native: Any, findex: int, allow_refs: bool) -> None:
+    """Refuse targets with by-reference parameters unless the hook opts in.
+
+    A by-reference parameter (`hl.Ref<T>`, which the compiler also uses for
+    some optional primitives) is a pointer into the *caller's stack frame* in
+    almost every real call, and such a pointer cannot be handed to Python: the
+    dispatcher raises `Stack-backed HL references cannot escape into Python`
+    from inside the game, where no hook can catch it. Only calls that pass a
+    heap-allocated reference work. Failing here, at registration, with the
+    culprit named, is the difference between a clear error at startup and a
+    crash mid-game; `allow_refs=True` is the author asserting every caller
+    passes heap references."""
+    if allow_refs:
+        return
+    try:
+        signature = native.inspect_native(native.function_type_index(findex))
+        arguments = signature["arguments"]
+    except Exception:
+        return  # not a bytecode function (a native detour) or no type info: nothing to check
+    for position, argument in enumerate(arguments):
+        if argument.get("kind") == "ref":
+            raise UnhookableTarget(
+                f"Cannot hook findex {findex}: parameter {position} is a by-reference value "
+                f"({argument.get('name')}), which callers normally pass as a stack pointer Python "
+                f"cannot receive. Hook a caller or a nearby function with plain parameters, or pass "
+                f"allow_refs=True if every caller supplies a heap reference.")
+
+
 def register_hook(target, callback: Callable, *, priority: int = 0,
-                  owner: Mod | None = None) -> Registration:
+                  owner: Mod | None = None, optional: bool = False, safe: bool = False,
+                  allow_refs: bool = False) -> Registration:
+    """Install `callback` on a function's hook chain.
+
+    `optional=True`: a target the loaded game does not have (or that Python
+    cannot hook, see `UnhookableTarget`) is logged and skipped (the returned `Registration` is inert) instead of raising -
+    for hooks on version-sensitive game functions, where a missing target
+    should disable one feature, not abort startup.
+
+    `safe=True`: if the callback raises, the error is logged with the mod's
+    id and the call carries on as if the hook had not interfered - the rest
+    of the chain and the original run if the callback had not called
+    `call_next` yet, or the result it already got if it had. Exceptions
+    thrown by the rest of the chain always propagate.
+
+    `allow_refs=True`: permit a target with `hl.Ref` parameters (refused by
+    default, see `UnhookableTarget`). Use it for hooks that
+    observe or decorate, so a bug in a mod cannot take the game down with it;
+    leave it off when a failed hook must stop the call.
+    """
     if not callable(callback):
         raise TypeError("Hook callback must be callable")
     if not isinstance(priority, int):
         raise TypeError("Hook priority must be an integer")
     # Events/lifecycle work outside the embedded native runtime.
     native = import_module("hlmod")
-    indices = _targets(target, native)
+    try:
+        indices = _targets(target, native)
+        for findex in indices:
+            _check_hookable(native, findex, allow_refs)
+    except (NameError, LookupError, UnhookableTarget) as error:
+        if not optional or not (isinstance(target, str) or isinstance(error, UnhookableTarget)):
+            raise
+        mod = owner if owner is not None else current_mod()
+        _log.warning("Optional hook target %r unusable in this game (mod %s); skipped: %s", target,
+                     mod.id if mod is not None else "<unowned>", error)
+        return Registration(lambda: None, owner=owner)
     target_signature = signature(target) if callable(target) else None
     if target_signature is not None and any(
         parameter.kind in (Parameter.KEYWORD_ONLY, Parameter.VAR_KEYWORD)
@@ -125,6 +214,7 @@ def register_hook(target, callback: Callable, *, priority: int = 0,
             raise BaseExceptionGroup("Errors removing native hook dispatchers", errors)
 
     registration = Registration(remove, owner=owner)
+    registration.safe = safe
     try:
         for findex in indices:
             chain = _chains.get(findex)
@@ -146,8 +236,10 @@ def register_hook(target, callback: Callable, *, priority: int = 0,
     return registration
 
 
-def hook(target, *, priority: int = 0, owner: Mod | None = None):
+def hook(target, *, priority: int = 0, owner: Mod | None = None, optional: bool = False,
+         safe: bool = False, allow_refs: bool = False):
     def decorator(callback: Callable) -> Callable:
-        register_hook(target, callback, priority=priority, owner=owner)
+        register_hook(target, callback, priority=priority, owner=owner, optional=optional, safe=safe,
+                      allow_refs=allow_refs)
         return callback
     return decorator

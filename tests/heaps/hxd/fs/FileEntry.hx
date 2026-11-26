@@ -8,4 +8,7 @@ class FileEntry {
     public function getBytes(): haxe.io.Bytes {
         throw "not implemented";
     }
+    public function getSign(): Int {
+        return 0;
+    }
 }

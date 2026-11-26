@@ -42,6 +42,15 @@ class StorageTests(unittest.TestCase):
             self.assertTrue(store.save())
             self.assertEqual(storage.Store(path, autosave=False)["levels"], [1, 2, 3])
 
+    def test_autosave_store_registers_for_shutdown_flush(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "s.json"
+            store = storage.Store(path)  # a Mapping is unhashable; registration must not need hashing
+            store["a"] = 1
+            storage._flush_all()
+            self.assertEqual(json.loads(path.read_text()), {"a": 1})
+            store.close()
+
     def test_corrupt_file_is_quarantined_not_overwritten(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "s.json"

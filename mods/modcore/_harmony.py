@@ -68,7 +68,8 @@ def _resolve(cls: type, name: str) -> Callable | None:
     return member
 
 
-def prefix_hook(target, *, priority: int = 0, owner: Mod | None = None):
+def prefix_hook(target, *, priority: int = 0, owner: Mod | None = None, optional: bool = False,
+                safe: bool = False, allow_refs: bool = False):
     """Decorator: `def fn(*args) -> None | Literal[False] | tuple[Any, ...]`.
 
     Returning `False` skips the original call (and any lower-priority hook or
@@ -77,13 +78,15 @@ def prefix_hook(target, *, priority: int = 0, owner: Mod | None = None):
     """
 
     def decorator(callback: Callable) -> Callable:
-        register_hook(target, _adapter(callback, None), priority=priority, owner=owner)
+        register_hook(target, _adapter(callback, None), priority=priority, owner=owner,
+                      optional=optional, safe=safe, allow_refs=allow_refs)
         return callback
 
     return decorator
 
 
-def postfix_hook(target, *, priority: int = 0, owner: Mod | None = None):
+def postfix_hook(target, *, priority: int = 0, owner: Mod | None = None, optional: bool = False,
+                 safe: bool = False, allow_refs: bool = False):
     """Decorator: `def fn(result, *args) -> Any | None`.
 
     A non-`None` return value replaces the result; returning `None` keeps the
@@ -92,13 +95,15 @@ def postfix_hook(target, *, priority: int = 0, owner: Mod | None = None):
     """
 
     def decorator(callback: Callable) -> Callable:
-        register_hook(target, _adapter(None, callback), priority=priority, owner=owner)
+        register_hook(target, _adapter(None, callback), priority=priority, owner=owner,
+                      optional=optional, safe=safe, allow_refs=allow_refs)
         return callback
 
     return decorator
 
 
-def patch(target, *, priority: int = 0, owner: Mod | None = None):
+def patch(target, *, priority: int = 0, owner: Mod | None = None, optional: bool = False,
+          safe: bool = False, allow_refs: bool = False):
     """Class decorator mirroring C# Harmony's `[HarmonyPatch]` convention:
     decorate a class defining an optional `prefix`/`postfix` (plain function
     or `@staticmethod`, matching Harmony's static `Prefix`/`Postfix`). At
@@ -110,7 +115,8 @@ def patch(target, *, priority: int = 0, owner: Mod | None = None):
         postfix = _resolve(cls, "postfix")
         if prefix is None and postfix is None:
             raise TypeError(f"Patch class {cls.__name__!r} defines neither prefix nor postfix")
-        registration = register_hook(target, _adapter(prefix, postfix), priority=priority, owner=owner)
+        registration = register_hook(target, _adapter(prefix, postfix), priority=priority, owner=owner,
+                                     optional=optional, safe=safe, allow_refs=allow_refs)
         cls._hlmod_patch_registration = registration
         return cls
 

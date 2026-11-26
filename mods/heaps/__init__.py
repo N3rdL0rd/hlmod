@@ -10,8 +10,8 @@ that interface is the one thing every Heaps game keeps regardless of which
 init path it took (`hxd.res.Loader` can't work without it, and DCE can't
 strip an interface something else still dispatches through).
 
-This module hooks whichever `initEmbed`/`initLocal`/`initPak` the loaded
-game's bytecode actually has, and wraps `Loader.fs` in an overlay that
+This module hooks the first call into `hxd.res.Loader` (`load`, `loadCache`,
+`exists`), and wraps `Loader.fs` in an overlay that
 checks a list of mod-registered directories for a matching loose file before
 falling back to the game's own filesystem - the same "loose files shadow
 the packed/embedded originals" workflow Heaps itself uses for local dev
@@ -43,7 +43,7 @@ __all__ = ["add_overlay_dir", "cdb", "events", "pak", "transform"]
 
 _log = logging.getLogger("heaps")
 
-_INIT_NAMES = ("hxd.$Res.initEmbed", "hxd.$Res.initLocal", "hxd.$Res.initPak")
+_LOADER_HOOKS = ("hxd.res.Loader.load", "hxd.res.Loader.loadCache", "hxd.res.Loader.exists", "hxd.res.Loader.dir")
 _FRAME_HOOKS = ("hxd.$Timer.update", "hxd.App.mainLoop")
 
 _overlay_dirs: list[Path] = []
@@ -204,6 +204,42 @@ def _make_bytes(data: bytes) -> hlmod.HlPtr:
     return instance
 
 
+_method_cache: dict[tuple[int, str], int] = {}
+
+
+def _call_method(obj, name: str, *args):
+    """Call a method by name on a native object whose static type is not
+    wrapped in a Python class (for example the `FileEntry` a game's
+    filesystem returns). Dispatches on the object's runtime type, so an
+    override such as `GameFileEntry.getBytes` is found rather than the base
+    declaration. A *virtual* (a structural view some games, Dead Cells
+    included, keep their filesystem behind) has no methods, only closure
+    fields, so those are looked up and called instead."""
+    pointer = getattr(obj, "_hlmod_ptr", obj)
+    type_index = pointer.type_index
+    key = (type_index, name)
+    findex = _method_cache.get(key)
+    if findex is None:
+        info = hlmod.inspect_native(type_index)
+        if info["kind"] == "virtual":
+            for index in range(hlmod.get_virtual_field_count(pointer)):
+                if hlmod.get_virtual_field_name(pointer, index) == name:
+                    closure = hlmod.get_virtual_field(pointer, index)
+                    if closure is None:
+                        raise AttributeError(f"{info['name']} has no implementation of {name!r}")
+                    if isinstance(closure, hlmod.HlPtr):
+                        return hlmod.call_closure(closure, args)
+                    return closure(*args)
+            raise AttributeError(f"{info['name']} has no member {name!r}")
+        for method in info["methods"]:
+            if method["name"] == name:
+                findex = _method_cache[key] = method["findex"]
+                break
+        else:
+            raise AttributeError(f"{info['name']} has no method {name!r}")
+    return hlmod.call(findex, (pointer, *args))
+
+
 def _read_bytes(haxe_bytes) -> bytes:
     """The contents of a `haxe.io.Bytes` as Python `bytes` (a copy)."""
     _, length_field, raw_field = _bytes_layout()
@@ -213,31 +249,59 @@ def _read_bytes(haxe_bytes) -> bytes:
     return hlmod.bytes_read(getattr(raw, "_hlmod_ptr", raw), 0, length)
 
 
+
+# Methods the overlay entry answers itself. Everything else on `FileEntry`
+# (`path`, `extension`, `getSign`, `watch`, ...) is forwarded to the entry
+# being wrapped, because on a real Heaps entry those are abstract and only
+# the concrete class (a pak entry, a local file...) knows the answers.
+# `getText` is deliberately *not* forwarded: the inherited implementation
+# calls `this.getBytes()`, which must reach the overlay's rewritten bytes.
+_OWN_ENTRY_METHODS = frozenset({"new", "getBytes", "getText"})
+
+
+def _forwarder(name: str, inherited):
+    def method(self, *args):
+        wrapped = self._wrapped
+        if wrapped is None:
+            return inherited(self, *args)
+        return _call_method(wrapped, name, *args)
+    return method
+
+
 def _build_overlay_classes(fs_type_index: int, entry_type_index: int) -> None:
     """Synthesizes the overlay's FileSystem and FileEntry classes the first
     time they're needed. FileSystem implements `hxd.fs.FileSystem` fresh
     (see create_subclass's `interfaces=`) rather than subclassing any
-    particular concrete Heaps class, so this never depends on which of
-    initEmbed/initLocal/initPak - or which third-party FileSystem a mod
-    itself ships - happens to survive dead-code elimination in this game's
-    build. FileEntry is an ordinary override instead: `hxd.fs.FileEntry` is
-    a real base class, not an interface, so overriding `getBytes` on a
-    direct subclass needs nothing new."""
+    particular concrete Heaps class, so this never depends on which
+    concrete filesystem - embedded, local, pak, or one a mod itself ships -
+    the game uses. FileEntry is an ordinary subclass of the real
+    `hxd.fs.FileEntry` base: it serves its own bytes and forwards every other
+    method to the entry it wraps, if any."""
     global _OverlayFileSystem, _OverlayFileEntry
 
     loader_carrier = _bind(hlmod.type_index_for_name("hxd.res.Loader"))
     entry_base = _bind(entry_type_index)
     path_field = _field_index(entry_type_index, "path")
 
-    class OverlayFileEntry(entry_base):
-        def __init__(self, path: str, data: bytes):
-            super().__init__()
-            if path_field is not None:
-                hlmod.set_obj_field(self._hlmod_ptr, path_field, path)
-            self._data = data
+    def entry_init(self, path: str, produce: Callable[[], bytes], wrapped=None):
+        entry_base.__init__(self)
+        if path_field is not None:
+            hlmod.set_obj_field(self._hlmod_ptr, path_field, path)
+        self._produce = produce
+        self._wrapped = wrapped
+        self._data = None
 
-        def getBytes(self):
-            return _make_bytes(self._data)
+    def entry_get_bytes(self):
+        if self._data is None:
+            self._data = self._produce()
+        return _make_bytes(self._data)
+
+    namespace = {"__init__": entry_init, "getBytes": entry_get_bytes}
+    for method in hlmod.inspect_native(entry_type_index)["methods"]:
+        name = method["name"]
+        if name not in _OWN_ENTRY_METHODS:
+            namespace[name] = _forwarder(name, getattr(entry_base, name))
+    OverlayFileEntry = HlObjectMeta("OverlayFileEntry", (entry_base,), namespace)
 
     class OverlayFileSystem(loader_carrier, implements=[fs_type_index]):
         def __init__(self, base_fs):
@@ -251,55 +315,70 @@ def _build_overlay_classes(fs_type_index: int, entry_type_index: int) -> None:
                     return candidate
             return None
 
+        def _plan(self, path):
+            try:
+                return self._find_override(path), _transforms_for(path)
+            except Exception:
+                _log.exception("Resource overlay lookup failed for %s; serving the game's own file", path)
+                return None, []
+
         def get(self, path):
-            candidate = self._find_override(path)
+            candidate, transforms = self._plan(path)
+            if candidate is None and not transforms:
+                return _call_method(self._base_fs, "get", path)
             if candidate is not None:
-                return OverlayFileEntry(path, candidate.read_bytes())
-            return self._base_fs.get(path)
+                def produce():
+                    return _apply_transforms(path, candidate.read_bytes())
+                return OverlayFileEntry(path, produce)
+            # Fetch the base entry now so a missing resource still raises
+            # from `get` exactly as it would without hlmod.
+            base_entry = _call_method(self._base_fs, "get", path)
+
+            def produce():
+                return _apply_transforms(path, _read_bytes(_call_method(base_entry, "getBytes")))
+            return OverlayFileEntry(path, produce, base_entry)
 
         def exists(self, path):
-            return self._find_override(path) is not None or self._base_fs.exists(path)
+            return self._plan(path)[0] is not None or _call_method(self._base_fs, "exists", path)
 
         def getRoot(self):
-            return self._base_fs.getRoot()
+            return _call_method(self._base_fs, "getRoot")
 
         def dispose(self):
-            self._base_fs.dispose()
+            _call_method(self._base_fs, "dispose")
 
     _OverlayFileEntry = OverlayFileEntry
     _OverlayFileSystem = OverlayFileSystem
 
 
-def _install() -> None:
+def _install(loader) -> None:
+    """Put the overlay in front of `loader.fs`. Runs from inside the first
+    call into `hxd.res.Loader`, never at the moment the game assigns its
+    loader: some games (Dead Cells) cast `loader.fs` back to their concrete
+    pak class right after assigning it, which an overlay in the way would
+    break."""
     global _installed
     if _installed:
         return
+    # One attempt only. If the game's loader is not the shape the overlay
+    # expects, leave it exactly as the game built it: a mod that cannot add
+    # resources is a better outcome than a game that cannot start.
+    _installed = True
     try:
-        # A class with only static members (`hxd.Res` has no instance side)
-        # compiles to a single hidden global instance of a companion type
-        # named `pack.$Type`, not `pack.Type` - the dollar sign marks the
-        # *last* path segment, so its static fields (like `loader`) are
-        # ordinary object fields read off of that one global instance.
-        res_type = hlmod.type_index_for_name("hxd.$Res")
-    except KeyError:
-        return  # this game doesn't use hxd.Res at all
-
-    res_global = hlmod.get_global(res_type)
-    if res_global is None:
+        _install_overlay(loader)
+    except Exception:
+        _log.exception("Could not install the resource overlay; mod resource overrides, "
+                       "transforms and heaps.cdb patches are disabled for this game")
         return
+    events.resources_ready.emit()
 
-    loader_field = _field_index(res_type, "loader")
-    if loader_field is None:
-        return  # not the hxd.Res shape this module expects
 
-    loader_ptr = hlmod.get_obj_field(res_global, loader_field)
-    if loader_ptr is None:
-        return  # hxd.Res.init*() hasn't run (yet); nothing to overlay onto
-
+def _install_overlay(loader) -> None:
+    loader_ptr = getattr(loader, "_hlmod_ptr", loader)
     loader_type = loader_ptr.type_index
     fs_field, fs_type_index = _field_index(loader_type, "fs"), _field_type_index(loader_type, "fs")
     if fs_field is None:
-        return  # not the hxd.res.Loader shape this module expects
+        raise RuntimeError("hxd.res.Loader does not have the expected `fs` field")
 
     base_fs = hlmod.get_obj_field(loader_ptr, fs_field)
     entry_type_index = _interface_method_return_type(fs_type_index, "get")
@@ -307,24 +386,44 @@ def _install() -> None:
     if _OverlayFileSystem is None:
         _build_overlay_classes(fs_type_index, entry_type_index)
 
+    if base_fs is None:
+        raise RuntimeError("hxd.res.Loader.fs is null")
     overlay = _OverlayFileSystem(base_fs)
     hlmod.set_obj_field(loader_ptr, fs_field, overlay)
-    _installed = True
 
 
-def _try_install(result, *args):
-    _install()
 def _on_frame(result, *args):
     scheduler.tick()
     events.frame.emit()
 
 
 def initialize() -> None:
-    from modcore import postfix_hook
+    from modcore import postfix_hook, register_hook
 
-    for name in _INIT_NAMES:
+    registrations: list[Registration] = []
+
+    def first_loader_use(context, loader, *args):
+        for registration in registrations:
+            registration.close()
+        _install(loader)
+        return context.call_next(loader, *args)
+
+    # Every way a game reads resources goes through `hxd.res.Loader`, so the
+    # first call into any of these is the first moment the overlay matters.
+    for name in _LOADER_HOOKS:
         try:
             findex = hlmod.findex_for_name(name)
         except (NameError, KeyError):
             continue
-        postfix_hook(findex, priority=-1_000_000)(_try_install)
+        registrations.append(register_hook(findex, first_loader_use, priority=1_000_000, safe=True))
+
+    # Drive `modcore.scheduler` and `events.frame` from the engine's own
+    # frame loop. Only the first hook point the game has is used, so a game
+    # that compiles both never ticks twice per frame.
+    for name in _FRAME_HOOKS:
+        try:
+            findex = hlmod.findex_for_name(name)
+        except (NameError, KeyError):
+            continue
+        postfix_hook(findex, priority=1_000_000, safe=True)(_on_frame)
+        break

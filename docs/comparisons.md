@@ -23,7 +23,7 @@ There are two other things worth knowing about if you're evaluating hlmod: [Dead
 | Native subclassing / interfaces | Yes, including brand-new interfaces | Yes, ordinary .NET subclassing | No object model at all | hlmod/DCCM |
 | Config persistence | Built in (`Config<T>`, JSON, auto-save) | Built in (Pythonic dict-style TOML) | None | hlmod/DCCM |
 | Asset/resource overlay | Generic, any Heaps game | Dead-Cells-bound, but ships real `.pak` build/diff/merge CLI too | None | Split*** |
-| CastleDB / `hxbit` / i18n | None yet | All three, mature | None | DCCM |
+| CastleDB / `hxbit` / i18n | CastleDB (`heaps.cdb`, generic); `hxbit`/i18n none yet | All three, mature | None | DCCM |
 | Live debugging | In-process TCP/socket REPL | dnSpy + pseudocode dump | `printf`-style debug logging only | hlmod/DCCM |
 | Decompilation | Sister project [crashlink](https://n3rdl0rd.github.io/crashlink) | Decompiled sources + `GamePseudocode.dll` | Is a component *of* crashlink | hlmod/pyhl |
 | Steam Workshop / publishing | None yet | `DCCMTool` upload/mount | None | DCCM |
@@ -32,5 +32,5 @@ There are two other things worth knowing about if you're evaluating hlmod: [Dead
 
 \** MonoMod is a far older, more field-tested detour engine than hlmod's own home-rolled x86-64 patcher, which is lazy and fails in edge cases often.
 
-\*** hlmod's overlay needs zero per-game setup and works on any Heaps game; DCCM's is scoped to Dead Cells but comes with actual packing/merging tooling hlmod doesn't have yet.
+\*** hlmod's overlay needs zero per-game setup and works on any Heaps game, and `heaps.pak` / `tools/res.py` now cover packing, unpacking, merging and CDB diffing; DCCM's is scoped to Dead Cells.
 

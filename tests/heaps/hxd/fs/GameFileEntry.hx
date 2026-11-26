@@ -6,6 +6,9 @@ class GameFileEntry extends FileEntry {
         super(path);
         this.content = content;
     }
+    public override function getSign(): Int {
+        return 42;
+    }
     public override function getBytes(): haxe.io.Bytes {
         return haxe.io.Bytes.ofString(content);
     }

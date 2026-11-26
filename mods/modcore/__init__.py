@@ -3,10 +3,11 @@
 from importlib import import_module
 from pathlib import Path
 
-from . import config
+from . import config, scheduler, storage
 from ._events import Event, mods_loaded, shutting_down
 from ._harmony import patch, postfix_hook, prefix_hook
-from ._hooks import HookContext, hook, register_hook
+from ._hooks import HookContext, UnhookableTarget, hook, register_hook
+from ._logging import get_logger
 from ._lifecycle import (
     Mod,
     ModError,
@@ -28,10 +29,10 @@ MOD_INFO = {
 }
 
 __all__ = [
-    "Event", "HookContext", "Mod", "ModError", "Registration", "config", "current_mod",
-    "finish_loading", "hook", "load_all_stubs", "load_mod", "mods_loaded",
+    "Event", "HookContext", "Mod", "ModError", "Registration", "UnhookableTarget", "config", "current_mod",
+    "finish_loading", "get_logger", "hook", "load_all_stubs", "load_mod", "mods_loaded",
     "patch", "postfix_hook", "prefix_hook", "register_hook", "reload_mod",
-    "shutdown", "shutting_down", "unload_mod",
+    "scheduler", "shutdown", "shutting_down", "storage", "unload_mod",
 ]
 
 

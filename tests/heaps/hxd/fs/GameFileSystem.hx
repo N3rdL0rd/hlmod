@@ -12,11 +12,12 @@ class GameFileSystem implements FileSystem {
         return switch (path) {
             case "title.txt": new GameFileEntry(path, "Base Game Title");
             case "credits.txt": new GameFileEntry(path, "Base Game Credits");
+            case "data.cdb": new GameFileEntry(path, '{"sheets":[{"name":"item","columns":[{"name":"id","typeStr":"0"},{"name":"name","typeStr":"1"}],"lines":[{"id":"Alpha","name":"Alpha"},{"id":"Beta","name":"Beta"}],"separators":[]}]}');
             default: throw "File not found: " + path;
         }
     }
     public function exists(path: String): Bool {
-        return path == "title.txt" || path == "credits.txt";
+        return path == "title.txt" || path == "credits.txt" || path == "data.cdb";
     }
     public function dispose(): Void {}
 }

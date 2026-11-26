@@ -54,3 +54,22 @@ def _check(result, *args) -> None:
     print("HEAPS_OVERLAY_OVERRIDE_OK", flush=True)
     print("HEAPS_OVERLAY_PASSTHROUGH_OK", flush=True)
     print("HEAPS_TRANSFORM_OK", flush=True)
+
+    # A rewritten base entry forwards everything but its bytes to the entry it
+    # wraps (the base class's `getSign` would answer 0); a loose-file entry
+    # has nothing to forward to and falls back to the base class.
+    sign = hlmod.findex_for_name("$HeapsFixture.signOf")
+    assert hlmod.call(sign, ("credits.txt",)) == 42
+    assert hlmod.call(sign, ("title.txt",)) == 0
+    assert hlmod.call(sign, ("data.cdb",)) == 42
+    print("HEAPS_FORWARD_OK", flush=True)
+
+    data = json.loads(hlmod.call(load, ("data.cdb",)))
+    items = {line["id"]: line["name"] for line in data["sheets"][0]["lines"]}
+    assert items == {"Alpha": "Alpha Prime", "Gamma": "Gamma"}, items  # failed patch rolled back
+    print("HEAPS_CDB_OK", flush=True)
+
+    # The fixture ticked three frames before `main` returned.
+    assert len(frames) == 3, frames
+    assert sorted(scheduled) == ["tick", "tick", "tick", "two"], scheduled
+    print("HEAPS_FRAME_OK", flush=True)

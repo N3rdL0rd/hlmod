@@ -48,6 +48,8 @@ def _activate(owner: Mod | None) -> Iterator[None]:
 class Registration:
     """An idempotently removable resource, retained by its owning mod."""
 
+    safe = False  # set by `register_hook(safe=True)`; see `_hooks._invoke`
+
     def __init__(self, close: Callable[[], None], *, owner: Mod | None = None):
         self.owner = current_mod() if owner is None else owner
         self._close: Callable[[], None] | None = close

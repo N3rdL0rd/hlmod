@@ -143,7 +143,74 @@ def verify(context: HookContext[[], None]) -> None:
     assert Calculator.chained(calc, 21) == 42
     assert trace == ["prefix", "hook-before", "postfix", "hook-after"], trace
 
+    # --- safe / optional hooks: a mod's bug must not reach the game. ---
+    import logging
+
+    class _Capture(logging.Handler):
+        def __init__(self):
+            super().__init__()
+            self.records = []
+
+        def emit(self, record):
+            self.records.append(record)
+
+    capture = _Capture()
+    logging.getLogger("modcore.hooks").addHandler(capture)
+
+    # Raises before call_next: the original still runs.
+    before = register_hook(Calculator.negate, lambda context, a: 1 / 0, safe=True)
+    assert Calculator.negate(7) == -7, "safe hook must fall back to the original call"
+    assert len(capture.records) == 1 and isinstance(capture.records[0].exc_info[1], ZeroDivisionError)
+    before.close()
+
+    # Raises after call_next: the result it already obtained is kept.
+    def broken_after(context, a):
+        context.call_next(a)
+        raise ValueError("bug after call_next")
+
+    after = register_hook(Calculator.negate, broken_after, safe=True)
+    assert Calculator.negate(7) == -7
+    assert len(capture.records) == 2
+    after.close()
+
+    # An exception from the rest of the chain is not the safe hook's to swallow.
+    def downstream(context, a):
+        raise KeyError("downstream failure")
+
+    outer = register_hook(Calculator.negate, lambda context, a: context.call_next(a), safe=True, priority=5)
+    inner = register_hook(Calculator.negate, downstream)
+    try:
+        Calculator.negate(1)
+    except Exception as error:
+        assert "downstream failure" in str(error), error
+    else:
+        raise AssertionError("downstream exception must propagate through a safe hook")
+    assert len(capture.records) == 2, "a propagated downstream error is not a safe-hook failure"
+    outer.close()
+    inner.close()
+
+    # Optional named targets that do not exist are skipped, not fatal.
+    skipped = register_hook("$Nope.doesNotExist", lambda context: None, optional=True)
+    skipped.close()
+    try:
+        register_hook("$Nope.doesNotExist", lambda context: None)
+    except (NameError, LookupError):
+        pass
+    else:
+        raise AssertionError("a missing required hook target must still raise")
+    # Optional primitive parameters cannot reach Python; say so up front.
+    from modcore import UnhookableTarget
+    try:
+        register_hook(Calculator.bump, lambda context, r: context.call_next(r))
+    except UnhookableTarget as error:
+        assert "parameter 0" in str(error), error
+    else:
+        raise AssertionError("hooking a function with a by-reference parameter must raise")
+    register_hook(Calculator.bump, lambda context, r: context.call_next(r), optional=True).close()
     register_hook(Calculator.bump, lambda context, r: context.call_next(r), allow_refs=True).close()
+    assert Calculator.bumped(4) == 5, "a skipped optional hook must leave the function alone"
+    logging.getLogger("modcore.hooks").removeHandler(capture)
+
     # --- Native hooking: hook a real @:hlNative function by (lib, name). ---
     findex = hlmod.native_findex("std", "sys_time")
     calls: list[str] = []

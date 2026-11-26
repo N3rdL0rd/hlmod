@@ -367,6 +367,38 @@ against that signature and converted to positional arguments before being
 forwarded, and raises `TypeError` if you try that against an index/name
 target with no signature to bind against.
 
+## Hooks that cannot take the game down: `safe` and `optional`
+
+A hook is a callback running inside the game's own call stack, so a bug in it
+is normally a crash in the game. Two keyword arguments to `hook`,
+`register_hook`, `prefix_hook`, `postfix_hook` and `patch` turn the common
+failure modes into log lines:
+
+```python
+@hook("tool.$ServerApi.canSaveScore", safe=True, optional=True)
+def no_scores(context): ...
+```
+
+- **`safe=True`** - if your callback raises, the error is logged (with the
+  mod id) and the call carries on as if you had not interfered: the rest of
+  the chain and the original run if you had not called `call_next` yet, or
+  the result you already got is kept if you had. An exception thrown by the
+  *rest of the chain* (the game, or another mod) always propagates - it is not
+  yours to swallow. Use it for hooks that observe or decorate; leave it off
+  when a failed hook must stop the call.
+- **`optional=True`** - a target the loaded game does not have is logged and
+  skipped instead of raising at import. Use it for version-sensitive game
+  functions, so one missing function disables one feature rather than aborting
+  startup.
+
+Independently of both flags, `register_hook` refuses a target Python cannot
+receive: a function with an optional/nullable primitive parameter
+(`?x:Int`, `Null<Bool>`, shown as `Ref` in decompiler output) gets that value
+as a pointer into the caller's stack frame, which cannot be passed to Python.
+Hooking it raises `UnhookableTarget` naming the parameter, at registration,
+instead of crashing the first time the game calls it. Hook a caller or a
+neighbouring function with plain parameters.
+
 ## Events: decoupled publish/subscribe
 
 Hooks intercept one specific native call site. Events are how library code
