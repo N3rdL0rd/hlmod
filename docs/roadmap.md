@@ -95,6 +95,14 @@ These are the limits that forced workarounds above. Each is a C change.
   callback reaches the game's error handler, which on Dead Cells can hang
   rather than exit. A deliberate policy (log and continue, or write a crash
   report and exit) is needed. `safe=True` covers hooks only.
+- **More bytecode patch kinds.** [Bytecode patches](./bytecode-patches.md) replace
+  whole functions. Add op-level kinds (insert/replace a few ops, match an
+  instruction pattern), new-function patches, and a path that patches bytecode
+  already in memory (the first launch currently re-serialises the whole file, about
+  16 s for Dead Cells). Add the pre-launch step's report to the REPL (`patches`).
+- **Profiler stability.** Starting then stopping `hlmod.profile_start`/`profile_end`
+  from the in-game console crashed the process (a segfault inside the profiler
+  call); needs a repro and a fix.
 - **x86-64-only native hooks** and macOS remain as in
   [Known issues](./known-issues.md).
 
