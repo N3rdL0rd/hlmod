@@ -48,6 +48,7 @@ def main() -> None:
                 raise SystemExit(f"Heaps fixture exited with status {result.returncode}")
             for marker in (
                 "HEAPS_FIXTURE_OK", "HEAPS_OVERLAY_OVERRIDE_OK", "HEAPS_OVERLAY_PASSTHROUGH_OK",
+                "HEAPS_TRANSFORM_OK", "HEAPS_FORWARD_OK", "HEAPS_CDB_OK", "HEAPS_FRAME_OK",
             ):
                 if marker not in result.stdout:
                     raise SystemExit(f"Heaps fixture did not reach {marker}")

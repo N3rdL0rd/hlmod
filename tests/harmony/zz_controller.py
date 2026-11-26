@@ -143,6 +143,7 @@ def verify(context: HookContext[[], None]) -> None:
     assert Calculator.chained(calc, 21) == 42
     assert trace == ["prefix", "hook-before", "postfix", "hook-after"], trace
 
+    register_hook(Calculator.bump, lambda context, r: context.call_next(r), allow_refs=True).close()
     # --- Native hooking: hook a real @:hlNative function by (lib, name). ---
     findex = hlmod.native_findex("std", "sys_time")
     calls: list[str] = []

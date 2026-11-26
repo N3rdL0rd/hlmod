@@ -163,7 +163,7 @@ def python_bytes(context):
     return HlBytes.from_bytes(b"\x01\x02\x03")
 
 
-@hook("$ValueFixture.pythonRefChecks")
+@hook("$ValueFixture.pythonRefChecks", allow_refs=True)
 def python_ref_checks(context, value):
     assert isinstance(value, HlRef)
     assert value.value == 81 and reference.value == 81

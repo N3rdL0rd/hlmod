@@ -25,20 +25,34 @@ and faking them well requires knowing a lot more about a specific target
 game than this package assumes.
 """
 
+import fnmatch
+import logging
+from collections.abc import Callable
 from pathlib import Path
 
 import hlmod
 from hlobj import HlObject, HlObjectMeta, hltype
+from modcore import Registration, scheduler
+from modcore._lifecycle import _activate
+
+from . import cdb, events, pak
 
 MOD_INFO = {"id": "heaps", "dependencies": ["modcore"]}
 
+__all__ = ["add_overlay_dir", "cdb", "events", "pak", "transform"]
+
+_log = logging.getLogger("heaps")
+
 _INIT_NAMES = ("hxd.$Res.initEmbed", "hxd.$Res.initLocal", "hxd.$Res.initPak")
+_FRAME_HOOKS = ("hxd.$Timer.update", "hxd.App.mainLoop")
 
 _overlay_dirs: list[Path] = []
+_transform_list: list[tuple[int, int, str, Callable[[str, bytes], bytes], Registration]] = []
+_transform_sequence = 0
 _installed = False
 _OverlayFileSystem: type | None = None
 _OverlayFileEntry: type | None = None
-_bytes_fields: tuple[int, int] | None = None
+_bytes_fields: tuple[int, int, int] | None = None
 
 
 def add_overlay_dir(path: str | Path) -> None:
@@ -49,6 +63,57 @@ def add_overlay_dir(path: str | Path) -> None:
     resolved = Path(path)
     if resolved not in _overlay_dirs:
         _overlay_dirs.append(resolved)
+
+
+def transform(pattern: str, fn: Callable[[str, bytes], bytes], *, priority: int = 0) -> Registration:
+    """Rewrite resources as the game reads them: for every resource whose
+    path matches the `fnmatch` glob `pattern` (`*` also matches `/`), `fn(path,
+    data)` receives the bytes - the game's original, or a loose overlay file
+    that replaced it - and returns the bytes the game should see instead.
+
+        heaps.transform("lang/*.po", lambda path, data: data + b"\\nmsgid ...")
+
+    Transforms chain in priority order (higher first), then registration
+    order. The returned `Registration` removes it, and unloading the owning
+    mod does so automatically. Only `FileEntry.getBytes()` (and what builds
+    on it, like `getText()`) sees the rewrite; a game that streams a
+    matching resource through `readBytes`/`open` bypasses it. A transform
+    that raises is logged and skipped - the game still gets valid bytes.
+
+    `heaps.cdb` is built on this."""
+    global _transform_sequence, _transform_list
+    _transform_sequence += 1
+    entry_id = _transform_sequence
+
+    def remove() -> None:
+        global _transform_list
+        _transform_list = [item for item in _transform_list if item[1] != entry_id]
+
+    registration = Registration(remove)
+    index = next((i for i, item in enumerate(_transform_list) if item[0] < priority), len(_transform_list))
+    _transform_list = [*_transform_list[:index], (priority, entry_id, pattern, fn, registration),
+                       *_transform_list[index:]]
+    return registration
+
+
+def _transforms_for(path: str) -> list[tuple[Callable[[str, bytes], bytes], Registration]]:
+    return [(item[3], item[4]) for item in _transform_list if fnmatch.fnmatchcase(path, item[2])]
+
+
+def _apply_transforms(path: str, data: bytes) -> bytes:
+    for fn, registration in _transforms_for(path):
+        with _activate(registration.owner):
+            try:
+                result = fn(path, data)
+            except Exception:
+                owner = registration.owner.id if registration.owner is not None else "<unowned>"
+                _log.exception("Resource transform from mod %s failed on %s; skipped", owner, path)
+                continue
+        if not isinstance(result, (bytes, bytearray, memoryview)):
+            _log.error("Resource transform for %s returned %s, not bytes; skipped", path, type(result).__name__)
+            continue
+        data = bytes(result)
+    return data
 
 
 def _field_index(type_index: int, name: str) -> int | None:
@@ -114,11 +179,8 @@ def _bind(type_index: int) -> type:
     return hltype(type_index)(HlObjectMeta("_Bound", (HlObject,), namespace))
 
 
-def _make_bytes(data: bytes) -> hlmod.HlPtr:
-    """A real `haxe.io.Bytes` instance wrapping `data`, built directly from
-    its two fields (length: Int, b: hl.Bytes) rather than through a Haxe
-    factory function, so arbitrary binary content round-trips exactly -
-    `Bytes.ofString` would corrupt anything that isn't valid UTF-8."""
+def _bytes_layout() -> tuple[int, int, int]:
+    """(type index, `length` field, `b` field) of `haxe.io.Bytes`."""
     global _bytes_fields
     if _bytes_fields is None:
         bytes_type = hlmod.type_index_for_name("haxe.io.Bytes")
@@ -127,11 +189,28 @@ def _make_bytes(data: bytes) -> hlmod.HlPtr:
         if length_field is None or raw_field is None:
             raise RuntimeError("haxe.io.Bytes does not have the expected length/b fields")
         _bytes_fields = (bytes_type, length_field, raw_field)
-    bytes_type, length_field, raw_field = _bytes_fields
+    return _bytes_fields
+
+
+def _make_bytes(data: bytes) -> hlmod.HlPtr:
+    """A real `haxe.io.Bytes` instance wrapping `data`, built directly from
+    its two fields (length: Int, b: hl.Bytes) rather than through a Haxe
+    factory function, so arbitrary binary content round-trips exactly -
+    `Bytes.ofString` would corrupt anything that isn't valid UTF-8."""
+    bytes_type, length_field, raw_field = _bytes_layout()
     instance = hlmod.alloc_obj(bytes_type)
     hlmod.set_obj_field(instance, length_field, len(data))
     hlmod.set_obj_field(instance, raw_field, hlmod.bytes_from(data))
     return instance
+
+
+def _read_bytes(haxe_bytes) -> bytes:
+    """The contents of a `haxe.io.Bytes` as Python `bytes` (a copy)."""
+    _, length_field, raw_field = _bytes_layout()
+    pointer = getattr(haxe_bytes, "_hlmod_ptr", haxe_bytes)
+    length = hlmod.get_obj_field(pointer, length_field)
+    raw = hlmod.get_obj_field(pointer, raw_field)
+    return hlmod.bytes_read(getattr(raw, "_hlmod_ptr", raw), 0, length)
 
 
 def _build_overlay_classes(fs_type_index: int, entry_type_index: int) -> None:
@@ -235,6 +314,9 @@ def _install() -> None:
 
 def _try_install(result, *args):
     _install()
+def _on_frame(result, *args):
+    scheduler.tick()
+    events.frame.emit()
 
 
 def initialize() -> None:
@@ -243,6 +325,6 @@ def initialize() -> None:
     for name in _INIT_NAMES:
         try:
             findex = hlmod.findex_for_name(name)
-        except NameError:
+        except (NameError, KeyError):
             continue
         postfix_hook(findex, priority=-1_000_000)(_try_install)
