@@ -178,6 +178,7 @@ jobs:
           python3 tests/bridge/run.py --hl hlmod-hl/build/bin/hl
           python3 tests/interfaces/run.py --hl hlmod-hl/build/bin/hl
           python3 tests/heaps/run.py --hl hlmod-hl/build/bin/hl
+          python3 tests/patches/run.py --hl hlmod-hl/build/bin/hl
           python3 tests/value/run.py --hl hlmod-hl/build/bin/hl
           python3 tests/events/run.py --hl hlmod-hl/build/bin/hl
           python3 tests/harmony/run.py --hl hlmod-hl/build/bin/hl
@@ -193,6 +194,7 @@ jobs:
           python tests/bridge/run.py --hl hlmod-hl/build/bin/hl.exe
           python tests/interfaces/run.py --hl hlmod-hl/build/bin/hl.exe
           python tests/heaps/run.py --hl hlmod-hl/build/bin/hl.exe
+          python tests/patches/run.py --hl hlmod-hl/build/bin/hl.exe
           python tests/value/run.py --hl hlmod-hl/build/bin/hl.exe
           python tests/events/run.py --hl hlmod-hl/build/bin/hl.exe
           python tests/harmony/run.py --hl hlmod-hl/build/bin/hl.exe
@@ -208,6 +210,7 @@ jobs:
           python tests/bridge/run.py --hl hlmod-hl/build/bin/hl.exe
           python tests/interfaces/run.py --hl hlmod-hl/build/bin/hl.exe
           python tests/heaps/run.py --hl hlmod-hl/build/bin/hl.exe
+          python tests/patches/run.py --hl hlmod-hl/build/bin/hl.exe
           python tests/value/run.py --hl hlmod-hl/build/bin/hl.exe
           python tests/events/run.py --hl hlmod-hl/build/bin/hl.exe
           python tests/harmony/run.py --hl hlmod-hl/build/bin/hl.exe
@@ -285,6 +288,10 @@ jobs:
         LIB_DIR="$ARTIFACT_DIR/lib"
 
         cp -r mods/ $ARTIFACT_DIR/mods/
+        # crashlink powers pre-launch bytecode patches (modcore._patches); the GUI is not needed.
+        mkdir -p $ARTIFACT_DIR/mods/_vendor
+        cp -r vendor/crashlink/crashlink $ARTIFACT_DIR/mods/_vendor/crashlink
+        rm -rf $ARTIFACT_DIR/mods/_vendor/crashlink/gui
         mkdir -p "$LIB_DIR"
 
         LIBPYTHON_PATH=$(ldd $ARTIFACT_DIR/hl | grep libpython | awk '{print $3}')
@@ -333,6 +340,10 @@ jobs:
         $ARTIFACT_DIR = "hlmod-hl/build/bin"
         
         Copy-Item -Path "mods" -Destination $ARTIFACT_DIR -Recurse
+        # crashlink powers pre-launch bytecode patches (modcore._patches); the GUI is not needed.
+        New-Item -ItemType Directory -Force -Path "$ARTIFACT_DIR/mods/_vendor" | Out-Null
+        Copy-Item -Path "vendor/crashlink/crashlink" -Destination "$ARTIFACT_DIR/mods/_vendor/crashlink" -Recurse
+        Remove-Item -Recurse -Force "$ARTIFACT_DIR/mods/_vendor/crashlink/gui" -ErrorAction SilentlyContinue
 
         $PYTHON_DLL_PATH = Get-Command python | Select-Object -ExpandProperty Source | Split-Path | Join-Path -ChildPath "python*.dll"
         Copy-Item -Path $PYTHON_DLL_PATH -Destination $ARTIFACT_DIR

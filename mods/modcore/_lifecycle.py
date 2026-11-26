@@ -236,6 +236,8 @@ def finish_loading() -> None:
     if any(mod.state != "loaded" for mod in _mods.values()):
         raise RuntimeError("Cannot finish loading while a mod is initializing or unloading")
     _finished = True
+    from ._patches import confirm
+    confirm()  # this launch survived startup: the patch crash guard can stand down
     from ._events import mods_loaded
     mods_loaded.emit()
 

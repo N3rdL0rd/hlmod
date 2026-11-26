@@ -70,7 +70,7 @@ TWEAK_LABELS = {
     Tweak.USE_EXISTING_SDL: "Use the game's existing sdl.hdll instead of hlmod's bundled build",
     Tweak.USE_EXISTING_OPENAL: "Use the game's existing openal.hdll instead of hlmod's bundled build",
     Tweak.INSTALL_DCMOD: "Install the Dead Cells mod (dcmod)",
-    Tweak.NO_BASE_MODS: "Skip installing base framework mods (hlobj, hlvalues, modcore, heaps)",
+    Tweak.NO_BASE_MODS: "Skip installing base framework mods (hlobj, hlvalues, modcore, heaps, _vendor)",
 }
 
 # Short CLI-facing aliases for -t/--tweak.
@@ -311,7 +311,7 @@ def install_files(directory: str, extract_dir: str, tweaks: list[Tweak]) -> None
             src = os.path.join(extract_dir, "mods", name)
             if os.path.exists(src):
                 shutil.copy(src, os.path.join(mods_dir, name))
-        for package in ("modcore", "heaps"):
+        for package in ("modcore", "heaps", "_vendor"):
             package_src = os.path.join(extract_dir, "mods", package)
             if os.path.isdir(package_src):
                 shutil.copytree(package_src, os.path.join(mods_dir, package), dirs_exist_ok=True)
