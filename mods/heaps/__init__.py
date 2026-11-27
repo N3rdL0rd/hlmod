@@ -259,11 +259,24 @@ def _read_bytes(haxe_bytes) -> bytes:
 _OWN_ENTRY_METHODS = frozenset({"new", "getBytes", "getText"})
 
 
+# What a loose file (no entry to forward to) answers for the abstract
+# `FileEntry` getters: the base class throws "path() not implemented" for
+# them, and the game calls them while loading (Dead Cells' `Assets.init`).
+_LOOSE_ENTRY_ANSWERS = {
+    "get_path": lambda self: self._path,
+    "get_directory": lambda self: self._path.rpartition("/")[0],
+    "get_extension": lambda self: self._path.rpartition(".")[2] if "." in self._path.rpartition("/")[2] else "",
+    "get_isAvailable": lambda self: True,
+    "get_isDirectory": lambda self: False,
+}
+
+
 def _forwarder(name: str, inherited):
     def method(self, *args):
         wrapped = self._wrapped
         if wrapped is None:
-            return inherited(self, *args)
+            answer = _LOOSE_ENTRY_ANSWERS.get(name)
+            return answer(self) if answer is not None else inherited(self, *args)
         return _call_method(wrapped, name, *args)
     return method
 
@@ -287,6 +300,7 @@ def _build_overlay_classes(fs_type_index: int, entry_type_index: int) -> None:
         entry_base.__init__(self)
         if path_field is not None:
             hlmod.set_obj_field(self._hlmod_ptr, path_field, path)
+        self._path = path
         self._produce = produce
         self._wrapped = wrapped
         self._data = None

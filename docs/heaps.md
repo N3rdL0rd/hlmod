@@ -90,6 +90,18 @@ file, or generate it:
           "remove": ["Junk"]}}
 ```
 
+`Sheet.get(key, path)` / `Sheet.set(key, path, value)` and `cdb.set(sheet, key,
+path, value)` edit one value by path (`"strikeChain[2].power[0]"`: `.` for
+fields, `[n]` for list items) without re-supplying the surrounding list; errors
+name the failing segment and what exists there.
+
+`CastleDB.validate()` returns human-readable `Problem`s (unknown columns,
+missing/duplicate ids, dangling `6:sheet` references, wrong value types).
+After the patches run, the runtime logs the problems they *introduced* (not the
+ones the original data already had) as warnings naming the mod that last
+touched the line, and warns when two mods change the same line. Neither blocks
+the game. See [dcmod: game data](./dcmod-data.md) for the details.
+
 The model also works offline (`CastleDB.load`, `.save`, `.diff`, `.apply`).
 That enables the CastleDB-editor workflow: edit a copy of the game's file in
 the editor, then `tools/res.py cdb diff base.cdb edited.cdb -o patch.json` and

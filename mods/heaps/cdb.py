@@ -40,13 +40,17 @@ falling back to a column named `id`/`item`/`name`.
 from __future__ import annotations
 
 import copy
+import difflib
 import json
 import logging
+import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from dataclasses import dataclass, replace
 from typing import Any
 
 _log = logging.getLogger("heaps.cdb")
+_set = set   # the module defines a `set` patch helper, which shadows the builtin
 
 _FALLBACK_KEYS = ("id", "item", "name", "room", "animId")
 
@@ -55,11 +59,74 @@ class CdbError(ValueError):
     """Malformed CastleDB data, or an edit that cannot apply."""
 
 
+_MISSING: Any = object()
+_PATH_TOKEN = re.compile(r"(?:(?P<dot>\.)?(?P<field>[A-Za-z_][\w-]*))|\[(?P<index>-?\d+)\]")
+
+
+def _show(names: Any, limit: int = 14) -> str:
+    names = list(names)
+    text = ", ".join(str(name) for name in names[:limit])
+    return text + (f", ... ({len(names)} total)" if len(names) > limit else "") if names else "(nothing)"
+
+
+def _kind(value: Any) -> str:
+    return {dict: "an object", list: "a list", str: "a string", bool: "a bool", int: "a number", float: "a number",
+            type(None): "null"}.get(type(value), type(value).__name__)
+
+
+def _parse_path(path: str, context: str = "") -> list[tuple[str, Any]]:
+    """`strikeChain[2].power[0]` -> [("field", "strikeChain"), ("index", 2), ...]."""
+    if not isinstance(path, str) or not path:
+        raise CdbError(f"{context}: path must be a non-empty string like 'strikeChain[0].power[0]'")
+    segments: list[tuple[str, Any]] = []
+    position = 0
+    while position < len(path):
+        match = _PATH_TOKEN.match(path, position)
+        bad_dot = match is not None and match["dot"] and not segments
+        if match is None or bad_dot or (match["field"] and segments and not match["dot"]):
+            raise CdbError(f"{context}: bad path {path!r} at offset {position} ({path[position:]!r}); "
+                           "use 'field', 'field.sub', 'list[0]', 'list[-1].field'")
+        segments.append(("field", match["field"]) if match["field"] else ("index", int(match["index"])))
+        position = match.end()
+    if segments[0][0] != "field":
+        raise CdbError(f"{context}: path {path!r} must start with a field name")
+    return segments
+
+
+@dataclass(frozen=True)
+class Problem:
+    """One thing `CastleDB.validate` found wrong. `str(problem)` is the human
+    readable form. `key` is the top-level line's key and `path` locates the
+    value inside it; `mod` is the mod that last changed that line, when known."""
+
+    kind: str
+    sheet: str
+    key: Any
+    path: str
+    message: str
+    mod: str | None = None
+    target: tuple[str, Any] | None = None   # (sheet, key) a dangling reference pointed at
+
+    def __str__(self) -> str:
+        where = f"{self.sheet} {self.key!r}" if self.key is not None else self.sheet
+        if self.path:
+            where += f" at {self.path}"
+        return f"{where}: {self.message}" + (f" (last changed by mod {self.mod})" if self.mod else "")
+
+
+_PRIMITIVE_TYPES = {
+    "0": (str, "a string"), "1": (str, "a string"), "13": (str, "a string"), "6": (str, "a key string"),
+    "2": (bool, "true/false"), "3": (int, "an integer"), "4": ((int, float), "a number"),
+    "10": (int, "an integer"), "11": (int, "an integer color"), "8": (list, "a list"), "17": (dict, "an object"),
+}
+
+
 class Sheet:
     """One table. A thin live view onto the sheet's parsed JSON object."""
 
-    def __init__(self, data: dict[str, Any]) -> None:
+    def __init__(self, data: dict[str, Any], db: "CastleDB | None" = None) -> None:
         self.data = data
+        self.db = db
 
     @property
     def name(self) -> str:
@@ -188,6 +255,94 @@ class Sheet:
         line.update(fields)
         return line
 
+    # -- path access ------------------------------------------------------
+
+    def get(self, key_value: Any, path: str, default: Any = _MISSING) -> Any:
+        """Read inside a line: `sheet.get("RapierBase", "strikeChain[2].power[0]")`.
+        Paths use `.` for object fields and `[n]` (negative counts from the
+        end) for list items. A path that does not exist raises `CdbError`
+        naming the failing segment and what is there, unless `default` is given."""
+        try:
+            container, last, _ = self._descend(key_value, path)
+            return self._read(container, last, key_value, path)
+        except CdbError:
+            if default is _MISSING:
+                raise
+            return default
+
+    def set(self, key_value: Any, path: str, value: Any) -> dict[str, Any]:
+        """Replace one value inside a line, leaving everything around it alone:
+        `sheet.set("RapierBase", "strikeChain[2].power[0]", 40)`. The last
+        segment may name a field the line does not have yet, as long as the
+        sheet has such a column. Returns the line."""
+        container, last, columns = self._descend(key_value, path)
+        kind, where = last[0], last[1]
+        if kind == "field":
+            if not isinstance(container, dict):
+                raise self._error(key_value, path, f"cannot set field {where!r}: the value before it is not an object")
+            if where not in container and columns is not None:
+                names = [column["name"] for column in columns]
+                if where not in names and where not in self._implicit():
+                    raise self._error(key_value, path, f"no column {where!r}; columns: {_show(names)}")
+            container[where] = value
+        else:
+            self._index(container, where, key_value, path)[0][where] = value
+        return self.find(key_value)
+
+    def _implicit(self) -> set[str]:
+        props = self.data.get("props", {})
+        return {name for name, flag in (("group", "hasGroup"), ("index", "hasIndex")) if props.get(flag)}
+
+    def _error(self, key_value: Any, path: str, message: str) -> CdbError:
+        return CdbError(f"{self.name} {key_value!r}, path {path!r}: {message}")
+
+    def _index(self, container: Any, index: int, key_value: Any, path: str) -> tuple[list, int]:
+        if not isinstance(container, list):
+            raise self._error(key_value, path, f"[{index}] needs a list, found {_kind(container)}")
+        if not -len(container) <= index < len(container):
+            valid = f"0..{len(container) - 1}" if container else "it is empty"
+            raise self._error(key_value, path, f"index [{index}] is out of range ({len(container)} items; {valid})")
+        return container, index
+
+    def _read(self, container: Any, segment: tuple[str, Any], key_value: Any, path: str) -> Any:
+        kind, where = segment
+        if kind == "index":
+            container, where = self._index(container, where, key_value, path)
+            return container[where]
+        if not isinstance(container, dict):
+            raise self._error(key_value, path, f"cannot read field {where!r}: the value before it is {_kind(container)}, not an object")
+        if where not in container:
+            raise self._error(key_value, path, f"no field {where!r}; has: {_show(container)}")
+        return container[where]
+
+    def _descend(self, key_value: Any, path: str) -> tuple[Any, tuple[str, Any], list | None]:
+        """Walk all but the last segment. Returns (container, last segment,
+        the container's schema columns when known)."""
+        segments = _parse_path(path, f"{self.name} {key_value!r}")
+        current: Any = self.find(key_value)
+        columns: list | None = self.columns
+        sheet_name = self.name
+        for segment in segments[:-1]:
+            kind, where = segment
+            if kind == "field":
+                if not isinstance(current, dict):
+                    raise self._error(key_value, path, f"cannot read field {where!r}: the value before it is {_kind(current)}, not an object")
+                if where not in current:
+                    extra = ""
+                    if columns is not None and where in [column["name"] for column in columns]:
+                        extra = " (the column exists but this line has no value; set the whole field instead)"
+                    raise self._error(key_value, path, f"no field {where!r}{extra}; has: {_show(current)}")
+                column = next((c for c in columns or () if c["name"] == where), None)
+                sheet_name += "@" + where
+                columns = None
+                if column is not None and column.get("typeStr") in ("8", "17") and self.db is not None and sheet_name in self.db:
+                    columns = self.db[sheet_name].columns
+                current = current[where]
+            else:
+                container, where = self._index(current, where, key_value, path)
+                current = container[where]
+        return current, segments[-1], columns
+
     def remove(self, key_value: Any) -> dict[str, Any]:
         index = self.index_of(key_value)
         line = self.lines.pop(index)
@@ -238,7 +393,7 @@ class CastleDB:
             return cached
         for sheet in self.data["sheets"]:
             if sheet["name"] == name:
-                self._index[name] = found = Sheet(sheet)
+                self._index[name] = found = Sheet(sheet, self)
                 return found
         raise KeyError(f"No sheet named {name!r}")
 
@@ -267,7 +422,7 @@ class CastleDB:
             if sheet_name not in self:
                 raise CdbError(f"Patch names unknown sheet {sheet_name!r}")
             sheet = self[sheet_name]
-            unknown = set(operations) - {"add", "modify", "remove"}
+            unknown = _set(operations) - {"add", "modify", "remove"}
             if unknown:
                 raise CdbError(f"Patch for {sheet_name!r} has unknown operations {sorted(unknown)}")
             for key_value in operations.get("remove", ()):
@@ -317,6 +472,137 @@ class CastleDB:
                 patch[new_sheet.name] = operations
         return patch
 
+    # -- validation ---------------------------------------------------------
+
+    def validate(self) -> list[Problem]:
+        """Check the document and return what is wrong with it as `Problem`s
+        (never raises for bad data). Looks for: lines with columns their sheet
+        does not have, missing or duplicate unique ids, references (`6:sheet`)
+        to lines that do not exist, and values of the wrong type for their
+        column. Sub-sheets (`sheet@column`) are checked through the lines that
+        hold them. A clean document returns `[]`."""
+        problems: list[Problem] = []
+        key_sets: dict[str, set[Any] | None] = {}
+        for sheet in self.sheets:
+            if "@" in sheet.name:
+                continue
+            self._check_sheet(sheet, problems, key_sets)
+        return problems
+
+    def _ref_keys(self, name: str, cache: dict[str, set[Any] | None]) -> set[Any] | None:
+        """The keys a `6:name` reference may use, or None when unknowable."""
+        if name in cache:
+            return cache[name]
+        cache[name] = None
+        if name not in self:
+            return None
+        sheet = self[name]
+        if "@" not in name:
+            key = sheet.key
+            cache[name] = None if key is None else {line.get(key) for line in sheet.lines}
+            return cache[name]
+        # A sub-sheet's lines live inside its parent's lines: gather its id column from there.
+        key = next((c["name"] for c in sheet.columns if c.get("typeStr") == "0"), None)
+        if key is None:
+            return None
+        found: set[Any] = _set()
+        parts = name.split("@")
+        if parts[0] not in self:
+            return None
+        containers: list[Any] = list(self[parts[0]].lines)
+        for part in parts[1:]:
+            nested: list[Any] = []
+            for container in containers:
+                value = container.get(part) if isinstance(container, dict) else None
+                if isinstance(value, list):
+                    nested.extend(value)
+                elif isinstance(value, dict):
+                    nested.append(value)
+            containers = nested
+        for item in containers:
+            if isinstance(item, dict) and key in item:
+                found.add(item[key])
+        cache[name] = found
+        return found
+
+    def _check_sheet(self, sheet: "Sheet", problems: list[Problem], cache: dict[str, set[Any] | None]) -> None:
+        unique = next((c["name"] for c in sheet.columns if c.get("typeStr") == "0"), None)
+        seen: dict[Any, int] = {}
+        for index, line in enumerate(sheet.lines):
+            if not isinstance(line, dict):
+                problems.append(Problem("bad-line", sheet.name, None, f"lines[{index}]", f"line is {_kind(line)}, not an object"))
+                continue
+            key_value = line.get(unique) if unique else line.get(sheet.key) if sheet.key else None
+            label = key_value if key_value not in (None, "") else f"#{index}"
+            if unique is not None:
+                if not isinstance(key_value, str) or key_value == "":
+                    problems.append(Problem("missing-key", sheet.name, label, unique, f"line has no {unique!r} (its unique id)"))
+                elif key_value in seen:
+                    problems.append(Problem("duplicate-key", sheet.name, key_value, unique,
+                                            f"{unique}={key_value!r} is used by lines {seen[key_value]} and {index}"))
+                else:
+                    seen[key_value] = index
+            self._check_object(sheet, line, label, sheet.name, "", problems, cache)
+
+    def _check_object(self, sheet: "Sheet", obj: dict[str, Any], label: Any, top: str, path: str,
+                      problems: list[Problem], cache: dict[str, set[Any] | None]) -> None:
+        columns = {column["name"]: column for column in sheet.columns}
+        implicit = sheet._implicit()
+        for name, value in obj.items():
+            here = f"{path}.{name}" if path else name
+            column = columns.get(name)
+            if column is None:
+                if name not in implicit:
+                    problems.append(Problem("unknown-column", top, label, here,
+                                            f"column {name!r} does not exist in sheet {sheet.name!r}; columns: {_show(columns)}"))
+                continue
+            self._check_value(sheet, column, value, label, top, here, problems, cache)
+
+    def _check_value(self, sheet: "Sheet", column: dict[str, Any], value: Any, label: Any, top: str, path: str,
+                     problems: list[Problem], cache: dict[str, set[Any] | None]) -> None:
+        type_str = str(column.get("typeStr", ""))
+        code, _, argument = type_str.partition(":")
+        if value is None:
+            if not column.get("opt", False) and code in ("0", "2", "3", "4", "8", "17"):
+                problems.append(Problem("wrong-type", top, label, path, f"null in a non-optional {type_str} column"))
+            return
+        if code == "5":
+            values = argument.split(",") if argument else []
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < len(values):
+                problems.append(Problem("wrong-type", top, label, path,
+                                        f"{value!r} is not a valid enum index (0..{len(values) - 1}: {', '.join(values)})"))
+            return
+        expected = _PRIMITIVE_TYPES.get(code)
+        if expected is not None:
+            kinds, description = expected
+            ok = isinstance(value, kinds)
+            if code == "3" and isinstance(value, float):
+                ok = value.is_integer()
+            if code in ("3", "4", "10", "11") and isinstance(value, bool):
+                ok = False
+            if not ok:
+                problems.append(Problem("wrong-type", top, label, path, f"{value!r} is {_kind(value)}; column type {type_str} expects {description}"))
+                return
+        if code == "6" and value != "" and argument:
+            keys = self._ref_keys(argument, cache)
+            if keys is not None and value not in keys:
+                near = difflib.get_close_matches(str(value), [str(k) for k in keys], n=3)
+                hint = f"; did you mean {', '.join(repr(n) for n in near)}?" if near else ""
+                problems.append(Problem("dangling-ref", top, label, path, f"{value!r} refers to a line of {argument!r} that does not exist{hint}",
+                                        target=(argument, value)))
+        elif code in ("8", "17"):
+            sub_name = f"{sheet.name}@{column['name']}"
+            if sub_name not in self:
+                return
+            sub = self[sub_name]
+            items = value if code == "8" else [value]
+            for position, item in enumerate(items):
+                where = f"{path}[{position}]" if code == "8" else path
+                if isinstance(item, dict):
+                    self._check_object(sub, item, label, top, where, problems, cache)
+                else:
+                    problems.append(Problem("wrong-type", top, label, where, f"{item!r} is {_kind(item)}; expected an object"))
+
     def __repr__(self) -> str:
         return f"<CastleDB sheets={len(self.data['sheets'])}>"
 
@@ -333,10 +619,41 @@ _generation = 0
 _cache: dict[str, tuple[int, int, bytes]] = {}
 
 
+def _fingerprints(db: CastleDB) -> dict[str, dict[Any, str]]:
+    """Per top-level sheet with an id column: key -> serialised line. Cheap
+    enough to take once per patch (about one `dumps`) and diffed to learn
+    which lines a patch touched."""
+    prints: dict[str, dict[Any, str]] = {}
+    for raw in db.data["sheets"]:
+        if "@" in raw["name"]:
+            continue
+        sheet = Sheet(raw, db)
+        key = sheet.key
+        if key is not None:
+            prints[raw["name"]] = {line.get(key): json.dumps(line, sort_keys=True) for line in raw["lines"]
+                                   if isinstance(line, dict) and isinstance(line.get(key), (str, int))}
+    return prints
+
+
+def _changed_lines(before: dict[str, dict[Any, str]], after: dict[str, dict[Any, str]]) -> tuple[set, set]:
+    """(changed-or-added (sheet, key) pairs, removed pairs)."""
+    changed: set[tuple[str, Any]] = _set()
+    removed: set[tuple[str, Any]] = _set()
+    for name, lines in after.items():
+        old = before.get(name, {})
+        changed.update((name, key) for key, text in lines.items() if old.get(key) != text)
+        removed.update((name, key) for key in old if key not in lines)
+    for name, old in before.items():
+        if name not in after:
+            removed.update((name, key) for key in old)
+    return changed, removed
+
+
 def apply_patches(path: str, data: bytes) -> bytes:
     """The transform installed on each patched target: parse, run every
     registered patch in order, re-serialise. Returns `data` unchanged when
-    nothing patches `path`."""
+    nothing patches `path`. Also warns (never raises) about lines two mods
+    both changed and about problems the patches introduced (`validate`)."""
     entries = _patches.get(path)
     if not entries:
         return data
@@ -345,6 +662,15 @@ def apply_patches(path: str, data: bytes) -> bytes:
     if cached is not None and cached[:2] == signature:
         return cached[2]
     db = CastleDB.loads(data)
+    try:
+        baseline = _set(db.validate())
+        prints = _fingerprints(db)
+    except Exception:
+        _log.exception("CastleDB diagnostics unavailable for %s", path)
+        baseline, prints = None, None
+    touched: dict[tuple[str, Any], str] = {}
+    removed_by: dict[tuple[str, Any], str] = {}
+    warned: set[tuple] = _set()
     for _, _, patch, registration in tuple(entries):
         owner = getattr(getattr(registration, "owner", None), "id", "<unowned>")
         snapshot = db.dumps()
@@ -356,9 +682,47 @@ def apply_patches(path: str, data: bytes) -> bytes:
             db.data = json.loads(snapshot)
             db._index.clear()
             _log.exception("CastleDB patch from mod %s failed on %s; skipped", owner, path)
+            continue
+        if prints is None:
+            continue
+        try:
+            after = _fingerprints(db)
+            changed, removed = _changed_lines(prints, after)
+            prints = after
+            for ident in sorted(changed, key=repr):
+                earlier = touched.get(ident)
+                if earlier is not None and earlier != owner and (ident, earlier, owner) not in warned:
+                    warned.add((ident, earlier, owner))
+                    _log.warning("CastleDB %s: mods %s and %s both change %s line %r; the later patch (%s) "
+                                 "applies on top of the earlier one", path, earlier, owner, ident[0], ident[1], owner)
+                touched[ident] = owner
+            for ident in removed:
+                removed_by[ident] = owner
+                touched.pop(ident, None)
+        except Exception:
+            _log.exception("CastleDB overlap check failed on %s", path)
+            prints = None
+    if baseline is not None:
+        _report_problems(path, db, baseline, touched, removed_by)
     result = db.dumps().encode("utf-8")
     _cache[path] = (*signature, result)
     return result
+
+
+def _report_problems(path: str, db: CastleDB, baseline: set[Problem], touched: dict, removed_by: dict) -> None:
+    """Log (as warnings) the problems the patches introduced. Problems already
+    in the unpatched data are the game's own and not reported."""
+    try:
+        for problem in db.validate():
+            if problem in baseline:
+                continue
+            owner = touched.get((problem.sheet, problem.key))
+            note = ""
+            if problem.target is not None and problem.target in removed_by:
+                note = f" ({problem.target[0]} {problem.target[1]!r} was removed by mod {removed_by[problem.target]})"
+            _log.warning("CastleDB %s: %s", path, replace(problem, mod=owner, message=problem.message + note))
+    except Exception:
+        _log.exception("CastleDB validation failed on %s", path)
 
 
 def patch(*, target: str = DEFAULT_TARGET, priority: int = 0):
@@ -425,6 +789,14 @@ def clone(sheet: str, source_key: Any, new_key: Any, changes: dict[str, Any] | N
           target: str = DEFAULT_TARGET, **fields: Any):
     """Patch: copy a line under a new key (see `Sheet.clone`)."""
     return register(lambda db: db[sheet].clone(source_key, new_key, changes, **fields), target=target)
+
+
+def set(sheet: str, key_value: Any, path: str, value: Any, *, target: str = DEFAULT_TARGET):
+    """Patch: set one value inside a line by path (see `Sheet.set`), e.g.
+    `cdb.set("weapon", "RapierBase", "strikeChain[2].power[0]", 40)`. The rest
+    of the line, including the other strikes, is left alone."""
+    value = copy.deepcopy(value)
+    return register(lambda db: db[sheet].set(key_value, path, copy.deepcopy(value)), target=target)
 
 
 def remove(sheet: str, key_value: Any, *, target: str = DEFAULT_TARGET):
