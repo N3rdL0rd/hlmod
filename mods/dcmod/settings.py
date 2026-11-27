@@ -85,6 +85,8 @@ class Settings:
     skip_logos = _Setting(True, "Skip the studio logo splash screens at startup.")
     block_score_submission = _Setting(True, "Never submit scores to the online leaderboards "
                                       "(modded runs would pollute them).")
+    mirror_logs_to_console = _Setting(False, "Mirror the `hlmod.*` loggers (`modcore.get_logger()`) "
+                                      "into the in-game debug console.")
 
     def __init__(self) -> None:
         # An explicit name, not the implicit `current_mod()` one, so importing

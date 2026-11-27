@@ -9,7 +9,7 @@ MOD_INFO = {
 
 from hlmod import assert_code_sha
 from modcore import load_all_stubs
-from . import console, data, events, hooks, lang, menu, saves, weapons
+from . import assets, console, data, events, hooks, hooks_content, hooks_events, hooks_menu, lang, menu, saves, weapons
 from .settings import settings as settings
 from .util import *
 

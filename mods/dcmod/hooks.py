@@ -255,9 +255,3 @@ def _skip_logo_screen(context: HookContext[[Any], None], this: Any) -> None:
 hook("tool.$ServerApi.canSaveScore", optional=True, safe=True)(_skip_score_submission)
 hook("pr.LogoSplashscreen.onResize", optional=True, safe=True)(_hide_logo)
 hook("Main.onSecondFrame", optional=True, safe=True)(_skip_logo_screen)
-
-
-@hook("h2d.Console.handleCommand", optional=True, safe=True)
-def hook_console_command(context: HookContext[[Any, Any], None], this: Any, line: Any) -> None:
-    if not console.dispatch(str(line)):
-        context.call_next(this, line)

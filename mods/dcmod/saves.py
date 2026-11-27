@@ -15,6 +15,10 @@ delete one and it is deleted, switch slots and `data()` returns that slot's.
 `data()` returns a `modcore.storage.Store` (a dict that writes atomically).
 It is flushed whenever the game saves, on shutdown, and when your mod unloads.
 Files live at `hlmod_data/<mod id>/slots/<slot>.json`.
+
+Steam Cloud does not sync `hlmod_data/`: with the cloud on, the game's own
+save follows the player to another machine but mod data does not. dcmod logs
+one warning per session when it first writes slot data in that situation.
 """
 from __future__ import annotations
 
@@ -29,6 +33,29 @@ from modcore.storage import Store
 
 _log = logging.getLogger("dcmod.saves")
 _stores: dict[tuple[str, int], Store] = {}
+_cloud_warned = False
+
+
+def cloud_enabled() -> bool:
+    """Whether the game currently routes its saves through Steam Cloud (the
+    check `tool.File.saveBytes` makes). False when it cannot tell."""
+    try:
+        from stubs.steam import Api, Cloud
+
+        return bool(Api.isUserLoggedIn() and Cloud.isEnabled())
+    except Exception:
+        return False
+
+
+def _warn_if_cloud() -> None:
+    """Once per session, the first time slot data is written with Steam Cloud on."""
+    global _cloud_warned
+    if _cloud_warned or not cloud_enabled():
+        return
+    _cloud_warned = True
+    _log.warning("Steam Cloud is enabled: the game's own saves sync, but mod slot data (%s) does not. "
+                 "Moving to another machine, or restoring a cloud save, leaves mod data behind.",
+                 storage.data_root())
 
 
 def current_slot() -> int:
@@ -59,6 +86,7 @@ def data(mod_id: str | None = None, slot: int | None = None) -> Store:
         # Not owned by whichever mod asked first: it must outlive that mod.
         with _activate(None):
             store = _stores[key] = Store(_slot_path(mod_id, slot))
+        _warn_if_cloud()
     return store
 
 
@@ -71,8 +99,11 @@ def _slot_files(slot: int) -> list[Path]:
 
 def flush() -> None:
     """Write every open slot store now (the game does this on each save)."""
+    wrote = False
     for store in _stores.values():
-        store.save()
+        wrote = store.save() or wrote
+    if wrote:
+        _warn_if_cloud()
 
 
 def _forget(slot: int) -> None:

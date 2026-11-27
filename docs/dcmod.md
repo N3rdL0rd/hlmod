@@ -29,6 +29,8 @@ function disables that one feature with a warning.
 
 ## Events (`dcmod.events`)
 
+The full list (hero, mob, level, loot and item events) is in [dcmod events](./dcmod-events.md); the core ones are:
+
 | Event | Fires |
 |---|---|
 | `before_init` | `Boot.main`, before `res.pak` is mounted |
@@ -70,19 +72,22 @@ load (exact language, then base language, then the language-less fallback);
 `@weapons.register("MyId")` supplies `factory(hero, item) -> Weapon` for an
 item id; unregistered ids reach the game's own hard-coded `switch` untouched.
 The id also needs `item` and `weapon` rows - `data.clone_weapon` makes them.
+`weapons.define(...)` does all of it in one call, including loot pools and assets
+(see [dcmod weapons](./dcmod-weapons.md)); `dcmod.assets` adds loose resource files.
+
+More: [data and language](./dcmod-data.md) (path edits, validation, `.po`/`.mo`, Steam Cloud).
 
 ## Options menu (`dcmod.menu`)
 
-`menu.button(label, on_click)` and `menu.toggle(label, get, set)` append rows to
-the main options page. (The game's slider widget takes more arguments than
-hlmod can pass in one call, so there is no `slider` yet.)
+`menu.button`, `menu.toggle`, mod pages under Options > Mods, pause-menu buttons and
+dcmod's own settings page: see [dcmod menu](./dcmod-menu.md). There is no `slider`
+(the game's widget takes more arguments than hlmod can pass in one call).
 
 ## Console commands (`dcmod.console`)
 
-The game's debug console (`Ctrl+Shift+F1`) accepts your own commands:
-`@console.command("name", "help")` registers `/name`, its arguments arrive as
-strings, and an exception prints to the console instead of reaching the game.
-`console.log(text)` prints a line.
+`@console.command("name", "help", aliases=...)` registers `/name` with typed
+arguments, usage errors, `/help` listing and Tab completion; see
+[dcmod console](./dcmod-console.md).
 
 ## Performance patches
 
@@ -102,6 +107,5 @@ rejects its own `res.pak`.
 
 ## What is not here (compared with DCCM)
 
-A dedicated "Mods" section in the options menu, a pause-menu button API, and
-`hxbit` serialisation hooks. Each needs more native-side groundwork (custom
-`OptionsSection` enum values, closure cloning, `hxbit` schema extension).
+`hxbit` serialisation hooks, an options slider, and Steam Cloud sync for mod slot
+data. Each needs native-side groundwork (see the [roadmap](./roadmap.md)).
