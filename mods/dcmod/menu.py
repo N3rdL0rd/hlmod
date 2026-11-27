@@ -122,6 +122,9 @@ class PageBuilder:
         from stubs import Assets
         line = Assets.makeText(text, None, True, self._flow)
         line.set_maxWidth(self._options.mainFlow.maxWidth * 0.8)
+        # Rows are inset by the game's own widget layout; plain text has no such
+        # inset and would sit against the screen edge, so match the row inset.
+        self._flow.getProperties(line).paddingLeft = int(self._options.get_pixelScale() * 64)
 
     def separator(self, title: str = "") -> None:
         """A heading (or just a gap when `title` is empty)."""
