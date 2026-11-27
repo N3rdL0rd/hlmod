@@ -21,10 +21,13 @@ from modcore import Event
 
 if TYPE_CHECKING:
     from stubs import Boot
-    from stubs.en import Hero
-    from stubs.pr import Game
+    from stubs import Entity
+    from stubs.en import Hero, Loot, Mob
+    from stubs.en.inter import ItemDrop
+    from stubs.pr import Game, Level
     from stubs.ui import Console
     from stubs import User
+    from stubs.tool import InventItem
 
 
 # -- process lifecycle ------------------------------------------------------
@@ -84,6 +87,90 @@ hero_update: Event[[Hero]] = Event("dcmod.hero_update")
 
 hero_dispose: Event[[Hero]] = Event("dcmod.hero_dispose")
 """The hero is about to be disposed."""
+
+hero_placed: Event[[Hero]] = Event("dcmod.hero_placed")
+"""The hero stands at its real spawn point. Fires on the first `hero_update`
+after each `hero_ready` (the game wakes the hero at tile (0, 0) and moves it
+just before the first frame), so ``hero.cx`` / ``hero.cy`` are final here.
+It fires once per `hero_ready`, i.e. every time the hero enters a level; it
+costs no per-frame work after it has fired."""
+
+hero_damaged: Event[[Hero, int, "Entity | None"]] = Event("dcmod.hero_damaged")
+"""The hero took a hit (`Hero.onDamage`, after the game applied it):
+``(hero, amount, source)``. ``amount`` is the damage actually inflicted
+(``AttackData.inflictedDmg``; it can be 0 when a shield absorbed it), ``source``
+the attacking entity or ``None`` (traps, falls, poison). ``hero.life`` is
+already reduced; the full attack is ``hero.lastAtkData``. A hit that kills the
+hero fires this and then `hero_died`."""
+
+hero_healed: Event[[Hero, int]] = Event("dcmod.hero_healed")
+"""The hero regained life (`Hero.heal`): ``(hero, amount)`` with the life
+actually gained (capped by max life). Not emitted when nothing was gained."""
+
+hero_died: Event[[Hero]] = Event("dcmod.hero_died")
+"""The hero is dying (`Hero.onDie`, just before the game's death handling:
+``hero.life`` is 0, the death cinematic has not started). Not emitted when the
+game prevents the death (e.g. a revive), and at most once per death."""
+
+# -- mobs -------------------------------------------------------------------
+
+mob_spawned: Event[[Mob]] = Event("dcmod.mob_spawned")
+"""A mob (any `en.Mob` subclass) was created and initialised (`Mob.init`
+returned), once per mob; it already has its level and position. Fires for
+every mob a level creates while loading, so expect a burst at `level_entered`."""
+
+mob_damaged: Event[[Mob, int, "Entity | None"]] = Event("dcmod.mob_damaged")
+"""A mob took a hit (`Mob.onDamage`, after the game applied it):
+``(mob, amount, source)`` with the damage actually inflicted and the attacking
+entity (the hero, a projectile, a trap, ...) or ``None``. The mob may have
+died from this hit; `mob_killed` follows."""
+
+mob_killed: Event[[Mob, "Entity | None"]] = Event("dcmod.mob_killed")
+"""A mob is dying (`Mob.onDie`, before its loot and death effects run):
+``(mob, killer)`` where ``killer`` is the source of the last hit
+(``mob.lastAtkData.source``) or ``None`` when it was killed without an attack
+(`Entity.kill`, level cleanup). Once per mob."""
+
+# -- items and loot ---------------------------------------------------------
+
+item_picked_up: Event[[Hero, "InventItem", "Entity | None"]] = Event("dcmod.item_picked_up")
+"""The hero got an inventory item - a weapon, skill, mutation, scroll, amulet,
+blueprint-unlocked item... (`Hero.applyItemPickEffect` returned):
+``(hero, item, source)``. ``item.kind`` is an enum such as ``Weapon("Sword")``
+(``item.kind.parameters[0]`` is the item id) and ``source`` the entity it came
+from (the altar, shop booth, drop) or ``None``. Fires once per pickup, after the
+item is in the inventory; gold, cells and other loot are reported by `loot_picked_up` instead."""
+
+loot_picked_up: Event[[Hero, "Loot"]] = Event("dcmod.loot_picked_up")
+"""The hero picks up a loot entity: gold, gems, cells, hearts, ammo, boss cells
+(`Loot.pickUp`, which every loot class runs first): ``(hero, loot)``. The loot
+class tells what it was (``type(loot).__name__`` e.g. ``GoldOre``); its effect is
+applied right after this event, so for gold read the new total on the next frame."""
+
+item_dropped: Event[["ItemDrop"]] = Event("dcmod.item_dropped")
+"""An item lies on the ground (`ItemDrop.init` returned): chest and enemy drops,
+altars' items, dropped weapons. ``drop.item`` is the `InventItem`; it is picked
+up later through `item_picked_up`. Once per drop."""
+
+loot_spawned: Event[["Loot"]] = Event("dcmod.loot_spawned")
+"""A loot entity (gold, cells, hearts...) was created through the game's
+`Loot.create` factory, which covers the usual drops (enemies, breakables,
+chests, piles of gold). Loot built by other code paths is not reported."""
+
+# -- levels -----------------------------------------------------------------
+
+level_entered: Event[["Level", str]] = Event("dcmod.level_entered")
+"""A `pr.Level` became the active one (`Level.resume` returned): ``(level,
+level_id)`` where ``level_id`` is the biome/level id such as ``"PrisonStart"``
+(``level.map.id``). Fires on every level change and when a save is reloaded.
+The level's mobs exist already (`mob_spawned` fired for them); the hero is
+placed *after* this event (`hero_ready`, `hero_placed`)."""
+
+level_left: Event[["Level", str]] = Event("dcmod.level_left")
+"""The active level stops being active: the hero went through an exit
+(`Level.hide`) or the level is being disposed (run over, death, return to the
+menu): ``(level, level_id)``. Always follows a `level_entered` for the same
+level, at most once."""
 
 # -- saves ------------------------------------------------------------------
 
