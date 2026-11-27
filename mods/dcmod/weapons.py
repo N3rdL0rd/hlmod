@@ -379,6 +379,10 @@ def drop(item_id: str, hero: Any = None) -> Any:
         hero = game.hero if game is not None else None
     if hero is None:
         raise RuntimeError("no hero: start a run first")
+    from stubs import Data
+    if Data.item.byId.get(item_id) is None:
+        raise ValueError(f"no item {item_id!r} in the game data (a weapon needs an `item` row; "
+                         f"see weapons.define / data.clone_weapon)")
     kind = HlEnum.create(hlmod.type_index_for_name("tool.InventItemKind"), "Weapon", item_id)
     entity = ItemDrop(hero._level, hero.cx, hero.cy, InventItem(kind), True, None)
     entity.init()           # the game crashes on an uninitialised drop
