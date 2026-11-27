@@ -60,8 +60,15 @@ def hook_pr_TitleScreen_update(self: HookContext[[TitleScreen], None], this: Tit
     self.call_next(this)
 
     if settings.remove_news:
-        if this.isMainMenu:
+        if this.isMainMenu and this.updateBtn.visible:
             this.updateBtn.set_visible(False)
+            # The update button takes part in the menu layout. The game placed
+            # the blue selection bar (TitleScreen.select, called from mainMenu)
+            # while the button was still visible, so hiding it moves every menu
+            # row but leaves the bar at its old y until the next input. Have
+            # the game re-run its own placement now that the layout changed.
+            if not this.newsSelected:
+                this.select(this.curMenu, None)
 
 @hook("pr.TitleScreen.postUpdate", optional=True, safe=True)
 def hook_pr_TitleScreen_postUpdate(self: HookContext[[TitleScreen], None], this: TitleScreen) -> None:
