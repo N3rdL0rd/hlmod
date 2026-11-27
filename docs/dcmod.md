@@ -38,7 +38,7 @@ function disables that one feature with a warning.
 | `frame` | every engine frame (also ticks `modcore.scheduler`) |
 | `run_started(game)` / `run_ended(game)` | a `pr.Game` (run or hub) was built / is about to be disposed |
 | `game_update(game)` / `game_post_update(game)` | per gameplay frame |
-| `hero_ready(hero)` | the hero is awake in a level (use this, not `Hero.init`, which runs twice) |
+| `hero_ready(hero)` | the hero is awake in a level, at tile (0, 0): the game moves it to the spawn just before the first frame, so read the spawn position from the first `hero_update` (use this, not `Hero.init`, which runs twice) |
 | `hero_update(hero)` / `hero_dispose(hero)` | per frame / before disposal |
 | `save_loading` / `save_loaded(user)` / `before_save(user)` / `after_save(user)` | the current slot is read / written |
 | `save_copied(from, to)` / `save_deleted(slot)` | slot operations |

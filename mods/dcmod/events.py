@@ -72,9 +72,12 @@ game_post_update: Event[[Game]] = Event("dcmod.game_post_update")
 # -- hero -------------------------------------------------------------------
 
 hero_ready: Event[[Hero]] = Event("dcmod.hero_ready")
-"""The hero is awake in a level (`Hero.wakeup` returned): it has a position,
-a level and a team. `Hero.init` itself runs twice per hero and its first call
-is a half-built hero; this is the event you want."""
+"""The hero is awake in a level (`Hero.wakeup` returned): it has a level and a
+team. Its position is *not* final yet: the game wakes the hero at tile (0, 0)
+and moves it to the spawn point just before the first frame, so read the spawn
+position from the first `hero_update` instead. `Hero.init` itself runs twice per
+hero and its first call is a half-built hero; this is the event you want for
+"a hero exists in this level"."""
 
 hero_update: Event[[Hero]] = Event("dcmod.hero_update")
 """Once per frame after the hero's `postUpdate`."""

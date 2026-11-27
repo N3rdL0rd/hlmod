@@ -18,9 +18,10 @@ not been seen working.
   `hero_ready`/`hero_update`/`hero_dispose`, `save_loading`/`save_loaded`,
   `before_save`/`after_save`, `save_copied`/`save_deleted`, the tutorial weapon,
   and `weapons.register` + `clone_weapon` for a second id (the factory ran).
-  Still unchecked: that a cloned 10-strike weapon's combo behaves identically,
-  that `hero_ready` reports the hero's spawn position (it logged 0,0 once), and
-  the `skip_logos` setting.
+  Cloned 10-strike weapon combo and `skip_logos` were confirmed by hand. Found
+  and documented: `hero_ready` fires before the game places the hero (tile 0,0;
+  the spawn is only set before the first `hero_update`). A `hero_placed`-style
+  event could remove that footgun.
 - **An automated live-game smoke test.** Today this means starting Steam and
   running a throwaway mod by hand. A scripted run (isolated cwd, cloud writes
   blocked, REPL attached, exit after N frames) that asserts the event order
