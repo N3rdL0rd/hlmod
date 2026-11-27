@@ -61,7 +61,7 @@ hlmod aims to be a truly generic, easy-to-use Hashlink modding framework that Ju
   - [x] `.pak` read/write, resource transforms, frame events, and `tools/res.py`
   - [ ] Generic `hxbit` save-game serialization hooks
 - [ ] Game-specific base libraries:
-  - [x] Dead Cells (`dcmod`) base library: startup, data.cdb, localisation, per-slot data, console and options-menu rows verified in-game; hero/run/save events and the weapon registry beyond the tutorial still need live verification (see the roadmap)
+  - [x] Dead Cells (`dcmod`) base library: startup, data.cdb, localisation, per-slot data, console, options-menu rows, hero/run/save events and the weapon registry verified in-game (see the roadmap for the few remaining checks)
     - [ ] Dedicated Mods options section and pause-menu buttons
 
 See [`docs/roadmap.md`](docs/roadmap.md) for the detailed list of known shortfalls and what is verified.

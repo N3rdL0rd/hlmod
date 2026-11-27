@@ -11,13 +11,16 @@ not been seen working.
 
 ## 1. Verify what is written (do first)
 
-- **Exercise the unverified `dcmod` paths in the live game**: `hero_ready`,
-  `hero_update`, `hero_dispose`, `run_started`/`run_ended`, `save_loaded`,
-  `before_save`/`after_save`, `save_copied`/`save_deleted`, `weapons.register`
-  for ids other than the tutorial's, and `clone_weapon` on weapons with more
-  than one strike chain. Only startup events, `data` patching, `lang`,
-  per-slot data, the scheduler, the options-menu rows, the console hook and the
-  tutorial weapon have been seen working.
+- **Remaining `dcmod` live checks.** Seen working in the real game: startup
+  events, `data` patching, `lang`, per-slot data (including slot copy/delete
+  following the game), the scheduler, the options-menu rows (button and
+  toggle callbacks), the console hook, score blocking, `run_started`/`run_ended`,
+  `hero_ready`/`hero_update`/`hero_dispose`, `save_loading`/`save_loaded`,
+  `before_save`/`after_save`, `save_copied`/`save_deleted`, the tutorial weapon,
+  and `weapons.register` + `clone_weapon` for a second id (the factory ran).
+  Still unchecked: that a cloned 10-strike weapon's combo behaves identically,
+  that `hero_ready` reports the hero's spawn position (it logged 0,0 once), and
+  the `skip_logos` setting.
 - **An automated live-game smoke test.** Today this means starting Steam and
   running a throwaway mod by hand. A scripted run (isolated cwd, cloud writes
   blocked, REPL attached, exit after N frames) that asserts the event order
