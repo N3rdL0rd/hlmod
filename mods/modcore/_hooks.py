@@ -1,6 +1,7 @@
 """One native dispatcher per function, composed from removable Python hooks."""
 
 import logging
+from dataclasses import dataclass
 from collections.abc import Sequence
 from importlib import import_module
 from inspect import Parameter, Signature, signature
@@ -124,6 +125,47 @@ class UnhookableTarget(TypeError):
     """The function cannot be hooked from Python as written."""
 
 
+@dataclass(frozen=True, slots=True)
+class SkippedHook:
+    """An `optional=True` hook that was not installed."""
+
+    mod_id: str | None  # None: registered outside any mod
+    target: str
+    reason: str  # "function not found", "unhookable ref parameter" or "error: <message>"
+    detail: str
+    optional: bool = True
+
+
+_skipped: list[SkippedHook] = []
+
+
+def skipped_hooks() -> tuple[SkippedHook, ...]:
+    """Optional hooks currently skipped (records vanish when their owning mod unloads)."""
+    return tuple(_skipped)
+
+
+def _skip_reason(error: BaseException) -> str:
+    if isinstance(error, UnhookableTarget):
+        return "unhookable ref parameter"
+    if isinstance(error, (NameError, LookupError)):
+        return "function not found"
+    return f"error: {error}"
+
+
+def format_skipped_report(records: Sequence[SkippedHook]) -> str:
+    """One banner listing skipped hooks grouped by mod; empty string for no records."""
+    if not records:
+        return ""
+    groups: dict[str, list[SkippedHook]] = {}
+    for record in records:
+        groups.setdefault(record.mod_id or "<unowned>", []).append(record)
+    lines = [f"{len(records)} optional hook(s) skipped (the game does not match what these mods expect):"]
+    for mod_id, items in groups.items():
+        lines.append(f"  {mod_id}:")
+        lines.extend(f"    {item.target} - {item.reason}" for item in items)
+    return "\n".join(lines)
+
+
 def _check_hookable(native: Any, findex: int, allow_refs: bool) -> None:
     """Refuse targets with by-reference parameters unless the hook opts in.
 
@@ -187,9 +229,16 @@ def register_hook(target, callback: Callable, *, priority: int = 0,
         if not optional or not (isinstance(target, str) or isinstance(error, UnhookableTarget)):
             raise
         mod = owner if owner is not None else current_mod()
+        record = SkippedHook(mod.id if mod is not None else None, str(target), _skip_reason(error),
+                             str(error))
         _log.warning("Optional hook target %r unusable in this game (mod %s); skipped: %s", target,
-                     mod.id if mod is not None else "<unowned>", error)
-        return Registration(lambda: None, owner=owner)
+                     record.mod_id or "<unowned>", error)
+        _skipped.append(record)
+
+        def forget() -> None:
+            _skipped.remove(record)  # identity-equal records are interchangeable; any one will do
+
+        return Registration(forget, owner=owner)
     target_signature = signature(target) if callable(target) else None
     if target_signature is not None and any(
         parameter.kind in (Parameter.KEYWORD_ONLY, Parameter.VAR_KEYWORD)

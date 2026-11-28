@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+import logging
 from importlib import import_module, invalidate_caches
 import sys
 from types import ModuleType
@@ -238,6 +239,10 @@ def finish_loading() -> None:
     _finished = True
     from ._patches import confirm
     confirm()  # this launch survived startup: the patch crash guard can stand down
+    from ._hooks import format_skipped_report, skipped_hooks
+    report = format_skipped_report(skipped_hooks())
+    if report:
+        logging.getLogger("modcore.hooks").warning("%s", report)
     from ._events import mods_loaded
     mods_loaded.emit()
 
