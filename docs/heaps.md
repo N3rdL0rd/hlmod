@@ -30,7 +30,72 @@ Every Heaps game picks exactly one of three ways to stand up its resource loader
 
 ## Wrapped entries
 
-When a transform rewrites a resource the game's own filesystem provided, the entry handed back is an overlay entry that serves the rewritten bytes and forwards every other `FileEntry` method (`path`, `extension`, `getSign`, `watch`...) to the original entry, since on a real Heaps entry those are abstract and only the concrete class can answer them. `getText()` is not forwarded so it sees the rewritten bytes.
+When a loose file, a `heaps.replace` file or a transform changes a resource, the entry handed back is an overlay entry. It serves the final bytes on **every** way a game can read an entry, all from one cached copy:
+
+| `FileEntry` member | Overlay entry |
+|---|---|
+| `getBytes()`, `getText()` | the final bytes |
+| `open()`, `skip(n)`, `readByte()`, `read(out, pos, len)`, `close()` (the entry *is* the stream cursor; `hxd.fs.FileInput` and `Image.getSize` use it) | a cursor over the final bytes; reading past the end raises |
+| `readBytes(out, outPos, pos, len)`, `size` (newer Heaps only; absent from Dead Cells') | random access over the final bytes, clipped at the end like Heaps' own entries |
+| `getSign()` | computed from the final bytes (first four bytes, little-endian), because a rewritten file's real signature is not the original's |
+| `load(cb)` | calls `cb` (the data is already in memory) |
+| `name`, `path`, `directory`, `extension`, `isAvailable`, `isDirectory` | answered by the entry itself (a loose-only file has no entry to ask) |
+| `iterator()` on a directory | the original's children plus loose-only files and subdirectories, each name once; children the overlay changes are overlay entries, the rest are the game's own |
+| `watch`, `loadBitmap` | forwarded to the wrapped original entry (a loose-only file ignores them) |
+
+`FileSystem.exists` is true for loose files and directories, `getRoot()` and (where the interface has it) `dir(path)` list them, and a directory that exists *only* as loose files can be `get` and iterated. A resource nothing touches is not wrapped at all: `get` hands the game's own entry through, so untouched resources behave and perform exactly as without `heaps`. `getText()` is not forwarded, so it sees the rewrite.
+
+## What Dead Cells actually reads
+
+Dead Cells' Heaps is older than current Heaps and was heavily trimmed by DCE, which shapes what the overlay has to cover. Found by decompiling `hlboot.dat` (Steam build `59350cad475a`) and following every caller of each `hxd.fs.FileEntry` method:
+
+* `Loader.fs` is a *virtual* with only `get` and `exists`: there is no `dir`/`getRoot` on the loader's side, and `Loader` has no `dir` method at all.
+* `FileEntry` has the stateful stream (`open`/`skip`/`readByte`/`read`/`close`), `load`, `loadBitmap`, `watch`, `iterator`, `getSign`, `getBytes`, `getText` and the property getters; **no `readBytes`, no `size`**. A `.pak` entry's `open()` just loads the whole file into memory, so "streaming" in this game is whole-file reads with a different API: nothing is read in chunks from disk.
+* The only user of the stream API is `hxd.fs.FileInput`, created in one place, `hxd.res.Image.getSize` (image header probe). Before this overlay existed a loose-file image read nothing there and died with `Unsupported texture format`.
+
+| Resource class / game code | Reads through |
+|---|---|
+| `hxd.res.Image` (`getSize`/`getFormat`) | `new FileInput(entry)` → `open`, `readByte`, `read`, `skip`, `close`; `extension`, `path` |
+| `hxd.res.Image` (`getPixels`, `toTexture`, `loadTexture`) | `getBytes`; `isAvailable` then `load` only when unavailable; `loadBitmap` only when `Image.DEFAULT_ASYNC`; `path` |
+| `hxd.res.Sound` (`getData`) and `hxd.snd.Manager` | `getBytes` (the whole file, then `OggData`/`Mp3Data`/`WavData` decode from memory; `sfx/**/*.wav` are Ogg); `path` for names. Music is not streamed from the entry either (`Audio.playMusic` reads `path` only) |
+| `hxd.res.Atlas` (`getContents`) | `path`, `getSign` (binary atlas check), `getBytes`; sub-images via `Loader.currentInstance.load(...)` |
+| `hxd.res.BitmapFont` (`toFont`) | `getBytes`, `path` |
+| `hxd.res.Any` | `toText` → `getBytes`; `toImage`/`toSound`/`to` read `path` |
+| `hxd.res.Resource` | `watch` (a direct call to the base `FileEntry.watch`), `toString` reads `path` |
+| `hxd.res.TiledMap` / `tiled.TmxXmlParser.parseRes` | `getBytes` |
+| `hxd.res.Model`, `hxd.fmt.*` loaders | not in this build (only the `hxd.fmt.pak` reader is) |
+| `Assets.init` / sound preload | `Res.load(dir).entry.iterator()`, then per child `isDirectory`, `name`, `path`; each file is re-read with `Res.load(path)…getData()` so it goes through `get` |
+| `Assets.getAnimationTracks`, `Cdb.getCdbHashAtRuntime`, `cdb.MultifileLoadSave.readFile` (so `Data.loadFrom`/`cdb.Parser.parseFrom`), `Lang` (`lang/main.<id>.mo`), `cine.KeyframesCinematic`, `hxsl.CacheFile.fileBytes` (shader cache) | `getBytes` |
+| spine skeleton handles, boss sprite descriptors (`DookuBeastSpr`, `TickArm`…) | `getText` |
+| `level.LevelAudio.getSfxChannelGroup` | `directory` |
+| `tool.File` | not resources: saves, through `hxd.File`/Steam Cloud |
+
+So in this game every read ends at `getBytes`, the `FileInput` header probe, `getSign`, or a path/name property: all covered. The rest of the member table above matters for other Heaps games, and keeps loose-only directories listable.
+
+One observable side effect of any overlay in front of `Loader.fs`: `Std.is(Res.loader.fs, hxd.fmt.pak.FileSystem)` is false. `Assets.preloadShaders` tests exactly that to set `hxsl.CacheFile.USE_RESOURCE`. Checked live: with the overlay installed `USE_RESOURCE` is still `true` and `FILENAME` is `shaders.cache`, so `preloadShaders` runs before the overlay's first use and the shader cache keeps reading through `getBytes`.
+
+## Large resources: what is eager and what is left alone
+
+Everything the overlay serves for a changed resource comes from bytes it holds in memory (or, for a big loose file, reads from disk in ranges):
+
+```python
+heaps.configure(max_transform_size=32 * 2**20, cache_size=128 * 2**20)   # the defaults
+```
+
+* **Transforms are eager, up to `max_transform_size`.** The whole original is read, rewritten and cached. A resource over the limit (a long music Ogg that a broad `sfx/*` or `*` pattern happens to match) is **not** transformed: the game gets the untouched original and `heaps` logs once, `Not applying resource transforms to <path>: <n> bytes is over the <limit> byte limit`. When the game's Heaps has `FileEntry.size` the check happens before anything is read.
+* **Loose files and `heaps.replace` files are always served**, whatever their size. A transform that matches one over the limit is skipped with the same log line.
+* **The cache is bounded** (`cache_size`, least-recently-used, never smaller than `max_transform_size`). A loose file bigger than the cache is not held at all: `getBytes` reads it, while `open`/`read`/`readBytes`/`getSign` read ranges straight from disk.
+* Untouched resources are never read by the overlay.
+
+The cache is cleared when a transform is added or removed (and when `heaps.cdb` patches change); call `heaps.invalidate_cache()` if your transform's output depends on something else that changed. A loose file edited on disk is noticed by its modification time the next time the game loads it.
+
+## Replacing one resource: `heaps.replace`
+
+```python
+heaps.replace("sfx/weapon/hit.wav", Path(__file__).parent / "my_hit.ogg")
+```
+
+Serves one file for one game path on every access path above, with no directory layout needed and no size limit. It wins over a loose file in an overlay directory, first registration first; the registration is removed when the mod unloads. `dcmod.assets.replace` is this call.
 
 ## Ordering and precedence
 
@@ -48,8 +113,10 @@ heaps.transform("lang/*.po", lambda path, data: data + b'\nmsgid "hi"\nmsgstr "h
 `fn(path, data)` gets the bytes the game would read (the original, or a loose
 overlay file that replaced it) and returns the bytes it should see. Transforms
 match by `fnmatch` glob, chain by priority then registration order, and are
-removed when their mod unloads. Only `getBytes()` (and `getText()` built on it)
-sees the rewrite; a resource the game streams via `readBytes`/`open` does not. A
+removed when their mod unloads. Every access path sees the rewrite (`getBytes`,
+`getText`, the entry's `open`/`read` stream, `readBytes`), computed once and
+cached; resources over `max_transform_size` are left alone (see
+[Large resources](#large-resources-what-is-eager-and-what-is-left-alone)). A
 transform that raises is logged and skipped.
 
 ## CastleDB: `heaps.cdb`
