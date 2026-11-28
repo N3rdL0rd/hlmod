@@ -8,6 +8,7 @@ from typing import Any
 from modcore import HookContext, hook
 
 from . import menu
+from ._texts import T
 from .settings import settings
 
 
@@ -44,5 +45,5 @@ def hook_richter_pause_ctor(context: HookContext[[Any], None], this: Any) -> Non
     menu.build_pause(this)
 
 
-menu.settings_page("dcmod", settings, exclude=("predictable_stamp",),
-                   description="Core library settings")
+menu.settings_page(T("DCMOD_PAGE_TITLE"), settings, exclude=("predictable_stamp",),
+                   description=T("DCMOD_PAGE_DESCRIPTION"), key_prefix="DCMOD_SETTING_")

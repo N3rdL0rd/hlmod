@@ -11,6 +11,12 @@ merged into every table load, so they survive language switches:
     lang.add_file(Path(__file__).parent / "fr.po", language="fr")   # gettext .po / .mo
     lang.t("MYMOD_HELLO")
 
+Menu and console APIs take `lang.key(...)` wherever they take a label: it is
+looked up when the widget is built, so it always follows the current language
+(see "Localising your mod" in `docs/dcmod.md`):
+
+    menu.button(lang.key("MYMOD_RESET", default="Reset stats"), reset_stats)
+
 A string for the exact language wins, then one for its base language
 (`zh-tw` -> `zh`), then the language-less fallback, then whatever the game
 itself has. Registrations belong to the calling mod and disappear on unload
@@ -239,6 +245,114 @@ def t(key: str, **params: Any) -> str:
     for name, value in params.items():
         dynamic[name] = value
     return str(table.get(key, dynamic))
+
+
+_PLACEHOLDER = re.compile(r"::(\w+)::|\{(\w+)\}")
+
+
+def _fill(text: str, params: dict[str, Any]) -> str:
+    """Substitute `{name}` and `::name::` (the game's own syntax) in one pass,
+    so a substituted value is never scanned again; unknown names stay as written."""
+    if not params:
+        return text
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1) or match.group(2)
+        return str(params[name]) if name in params else match.group(0)
+
+    return _PLACEHOLDER.sub(replace, text)
+
+
+def _game_text(key: str) -> str | None:
+    """The game's own text for `key` in the current language, `None` if it has none."""
+    try:
+        from stubs import Lang
+
+        table = Lang.t
+        if table is None or not table.texts.exists(key):
+            return None
+        from hlobj import HlDynObject
+
+        return str(table.get(key, HlDynObject()))
+    except Exception:
+        return None
+
+
+def text(key: str, default: str | None = None, /, **params: Any) -> str:
+    """The text for `key` in the current language, with `params` filled in
+    (`{name}` or `::name::`). Looks, in order, at: mod tables for the current
+    language (exact, then base language, then language-less), the game's own
+    table, mod tables for English, `default`, and finally `key` itself. Never
+    raises; the language is read on every call, so a language change is
+    picked up at once."""
+    try:
+        language = current()
+    except Exception:
+        language = "en"
+    found = resolve(language).get(key)
+    if found is None:
+        found = _game_text(key)
+    if found is None:
+        found = resolve("en").get(key)
+    if found is None:
+        found = default if default is not None else key
+    return _fill(found, params)
+
+
+class LazyText:
+    """A translatable string, resolved with `text` each time it is shown.
+
+    Create it with `key`. Menu and console APIs accept it anywhere they accept
+    a `str`; elsewhere use `str(value)` (or an f-string) to resolve it now.
+    """
+
+    __slots__ = ("key", "default", "params")
+
+    def __init__(self, key: str, default: str | None = None, params: dict[str, Any] | None = None) -> None:
+        self.key = key
+        self.default = default
+        self.params = dict(params or {})
+
+    def format(self, **params: Any) -> LazyText:
+        """A copy with more `{name}` parameters."""
+        return LazyText(self.key, self.default, {**self.params, **params})
+
+    def __str__(self) -> str:
+        return text(self.key, self.default, **self.params)
+
+    def __repr__(self) -> str:
+        return f"lang.key({self.key!r}, default={self.default!r})"
+
+    def __format__(self, spec: str) -> str:
+        return format(str(self), spec)
+
+    def __add__(self, other: Any) -> str:
+        return str(self) + str(other)
+
+    def __radd__(self, other: Any) -> str:
+        return str(other) + str(self)
+
+    def __eq__(self, other: object) -> bool:
+        return (isinstance(other, LazyText) and (self.key, self.default, self.params)
+                == (other.key, other.default, other.params))
+
+    def __hash__(self) -> int:
+        return hash((self.key, self.default))
+
+
+Text = str | LazyText      # what menu and console APIs accept wherever they show text
+
+
+def key(key: str, /, default: str | None = None, **params: Any) -> LazyText:
+    """A translatable reference to `key`. `default` is shown when no table has
+    the key (it is the English text, normally); with no default the key itself
+    is shown. Extra keyword arguments fill `{name}` placeholders."""
+    return LazyText(key, default, params)
+
+
+def render(value: Any) -> Any:
+    """`str(value)` for a `LazyText`; anything else (a `str`, `None`) unchanged."""
+    return str(value) if isinstance(value, LazyText) else value
 
 
 def resolve(language: str) -> dict[str, str]:

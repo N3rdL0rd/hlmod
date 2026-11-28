@@ -18,12 +18,12 @@ the list (and from there to the main options page). The page function runs each
 time the page is opened, so `get()` always supplies the current state. Pages,
 rows and pause buttons are owned by the registering mod and vanish when it
 unloads. Callbacks that raise are logged; they never reach the game's UI code.
-Labels are shown as given (the game does not localise them; pass
-`dcmod.lang.t(...)` for translated text). There are no sliders: the game's
+Text goes through the
+`dcmod.lang` machinery: every label, description and page title takes a plain
+`str` (shown as given) or `lang.key("MY_KEY", default="English text")`, which
+is looked up in the current language each time the page is built (pages are
+rebuilt whenever they open). There are no sliders: the game's
 slider widget takes more arguments than hlmod can pass in one call.
-
-`menu.button(...)` and `menu.toggle(...)` still work: they put a row on a page
-named after the calling mod.
 """
 from __future__ import annotations
 
@@ -33,16 +33,17 @@ from typing import Any
 
 from modcore import Registration
 from modcore._lifecycle import Mod, _activate, current_mod
+from dcmod import _texts, lang
 
 _log = logging.getLogger("dcmod.menu")
 
 
-def _mod_title(mod: Mod | None) -> str:
+def _mod_title(mod: Mod | None) -> Any:
     if mod is None:
-        return "Mods"
+        return _texts.T("MENU_MODS_TITLE")
     info = getattr(mod.module, "MOD_INFO", None)
     name = info.get("name") if isinstance(info, dict) else None
-    return name if isinstance(name, str) and name else mod.id
+    return name if isinstance(name, (str, lang.LazyText)) and name else mod.id
 
 
 def _guarded(owner: Mod | None, what: str, function: Callable[..., Any], default: Any = None) -> Callable[..., Any]:
@@ -57,10 +58,11 @@ def _guarded(owner: Mod | None, what: str, function: Callable[..., Any], default
     return run
 
 
-def _simple_row(options: Any, label: str, description: str | None, callback: Callable[[], None],
+def _simple_row(options: Any, label: lang.Text, description: lang.Text | None, callback: Callable[[], None],
                 flow: Any) -> Any:
     """`addSimpleWidget` with the game's own text offset, and the subtitle
     pushed in a little further so it reads as belonging to the title."""
+    label, description = lang.render(label), lang.render(description)
     widget = options.addSimpleWidget(label, description, callback, 5, flow)  # 5: the game's own text offset
     if description:
         try:
@@ -83,9 +85,10 @@ class PageBuilder:
         self._owner = owner
         self._flow = options.scrollerFlow
 
-    def toggle(self, label: str, get: Callable[[], bool], set: Callable[[bool], None], *,
-               description: str | None = None) -> None:
+    def toggle(self, label: lang.Text, get: Callable[[], bool], set: Callable[[bool], None], *,
+               description: lang.Text | None = None) -> None:
         """An on/off row. `get()` is read now; `set(new_state)` is called when the player flips it."""
+        label, description = lang.render(label), lang.render(description)
         state = {"on": bool(_guarded(self._owner, label, get, False)())}
         write = _guarded(self._owner, label, set)
 
@@ -97,27 +100,28 @@ class PageBuilder:
         options = self._options
         options.addToggleWidget(label, description, flip, state["on"], self._flow)
 
-    def button(self, label: str, on_click: Callable[[], None], *, description: str | None = None) -> None:
+    def button(self, label: lang.Text, on_click: Callable[[], None], *, description: lang.Text | None = None) -> None:
         """A row that calls `on_click()` when chosen."""
+        label = lang.render(label)
         _simple_row(self._options, label, description, _guarded(self._owner, label, on_click), self._flow)
 
-    def label(self, text: str) -> None:
+    def label(self, text: lang.Text) -> None:
         """A line of plain, unselectable text."""
         from stubs import Assets
-        line = Assets.makeText(text, None, True, self._flow)
+        line = Assets.makeText(lang.render(text), None, True, self._flow)
         line.set_maxWidth(self._options.mainFlow.maxWidth * 0.8)
         # Rows are inset by the game's own widget layout; plain text has no such
         # inset and would sit against the screen edge, so match the row inset.
         self._flow.getProperties(line).paddingLeft = int(self._options.get_pixelScale() * 64)
 
-    def separator(self, title: str = "") -> None:
+    def separator(self, title: lang.Text = "") -> None:
         """A heading (or just a gap when `title` is empty)."""
-        self._options.addSeparator(title, self._flow)
+        self._options.addSeparator(lang.render(title), self._flow)
 
 
 class Page:
-    def __init__(self, title: str, build: Callable[[PageBuilder], None], owner: Mod | None,
-                 description: str | None) -> None:
+    def __init__(self, title: lang.Text, build: Callable[[PageBuilder], None], owner: Mod | None,
+                 description: lang.Text | None) -> None:
         self.title = title
         self.description = description
         self.owner = owner
@@ -135,7 +139,7 @@ def _new_section() -> Any:
     return HlEnum.create(type_index_for_name("ui.OptionsSection"), "S_Mods", None)
 
 
-def page(title: str, *, description: str | None = None) -> Callable[[Callable[[PageBuilder], None]], Callable[[PageBuilder], None]]:
+def page(title: lang.Text, *, description: lang.Text | None = None) -> Callable[[Callable[[PageBuilder], None]], Callable[[PageBuilder], None]]:
     """Register `function(page)` as a page of `Options > Mods`. Use as a decorator."""
     def decorator(function: Callable[[PageBuilder], None]) -> Callable[[PageBuilder], None]:
         add_page(title, function, description=description)
@@ -143,7 +147,7 @@ def page(title: str, *, description: str | None = None) -> Callable[[Callable[[P
     return decorator
 
 
-def add_page(title: str, build: Callable[[PageBuilder], None], *, description: str | None = None) -> Registration:
+def add_page(title: lang.Text, build: Callable[[PageBuilder], None], *, description: lang.Text | None = None) -> Registration:
     """Non-decorator form of `page`; the `Registration` removes the page."""
     entry = Page(title, build, current_mod(), description)
     _pages.append(entry)
@@ -156,26 +160,38 @@ def add_page(title: str, build: Callable[[PageBuilder], None], *, description: s
 
 
 def _is_setting(value: Any) -> bool:
-    return type(getattr(value, "default", None)) is bool and isinstance(getattr(value, "doc", None), str)
+    return type(getattr(value, "default", None)) is bool and isinstance(getattr(value, "doc", None), (str, lang.LazyText))
 
 
-def settings_page(title: str, settings: Any, *, exclude: tuple[str, ...] = (),
-                  description: str | None = None) -> Registration:
+def settings_page(title: lang.Text, settings: Any, *, exclude: tuple[str, ...] = (),
+                  description: lang.Text | None = None, key_prefix: str | None = None) -> Registration:
     """A page with one toggle per boolean setting of `settings`, an object built
     like `dcmod.settings.Settings` (class attributes with a `default` and a
     `doc`). Labels come from the attribute names ("remove_news" shows as
     "Remove news"), descriptions from `.doc`, state reads/writes go straight to
     the attribute. Settings that are not booleans, and names in `exclude`, are
-    left out (the game offers no text or number input widget)."""
+    left out (the game offers no text or number input widget).
+
+    With `key_prefix="MYMOD_SETTING_"` every label is `lang.key("MYMOD_SETTING_REMOVE_NEWS",
+    default="Remove news")` and every description `lang.key("MYMOD_SETTING_REMOVE_NEWS_DOC",
+    default=<.doc>)` (the attribute name upper-cased), so translators can supply
+    both; without it the texts are the plain English ones. A `.doc` that is
+    itself a `lang.key(...)` is used as it is."""
     names = [name for name, value in vars(type(settings)).items()
              if name not in exclude and _is_setting(value)]
 
     def build(page: PageBuilder) -> None:
         for name in names:
-            page.toggle(name.replace("_", " ").capitalize(),
+            label: lang.Text = name.replace("_", " ").capitalize()
+            doc: lang.Text = vars(type(settings))[name].doc
+            if key_prefix is not None:
+                label = lang.key(key_prefix + name.upper(), label)
+                if isinstance(doc, str):
+                    doc = lang.key(key_prefix + name.upper() + "_DOC", doc)
+            page.toggle(label,
                         lambda name=name: getattr(settings, name),
                         lambda on, name=name: setattr(settings, name, on),
-                        description=vars(type(settings))[name].doc)
+                        description=doc)
 
     return add_page(title, build, description=description)
 
@@ -213,13 +229,13 @@ def _loose_row(kind: str, args: tuple[Any, ...]) -> Registration:
 _loose_page: dict[str, Page] = {}
 
 
-def button(label: str, on_click: Callable[[], None], *, description: str | None = None) -> Registration:
+def button(label: lang.Text, on_click: Callable[[], None], *, description: lang.Text | None = None) -> Registration:
     """A row on the calling mod's page that calls `on_click()` when chosen."""
     return _loose_row("button", ((label, on_click), {"description": description}))
 
 
-def toggle(label: str, get: Callable[[], bool], set: Callable[[bool], None], *,
-           description: str | None = None) -> Registration:
+def toggle(label: lang.Text, get: Callable[[], bool], set: Callable[[bool], None], *,
+           description: lang.Text | None = None) -> Registration:
     """An on/off row on the calling mod's page."""
     return _loose_row("toggle", ((label, get, set), {"description": description}))
 
@@ -260,7 +276,7 @@ def build_section(options: Any) -> bool:
         return False
     background = options.createScroller(1.0)
     if entry is None:
-        options.title.set_text("MODS")
+        options.title.set_text(str(_texts.T("MENU_MODS_TITLE")).upper())
         for listed in tuple(_pages):
             def open_page(listed=listed) -> None:
                 if listed.section is None:
@@ -269,14 +285,14 @@ def build_section(options: Any) -> bool:
 
             _simple_row(options, listed.title, listed.description, open_page, options.scrollerFlow)
     else:
-        options.title.set_text(entry.title.upper())
+        options.title.set_text(str(lang.render(entry.title)).upper())
         builder = PageBuilder(options, entry.owner)
         try:
             with _activate(entry.owner):
                 entry.build(builder)
         except Exception:
-            _log.exception("Menu page %r failed to build", entry.title)
-            builder.label("This page failed to build; see the log.")
+            _log.exception("Menu page %r failed to build", str(entry.title))
+            builder.label(_texts.T("MENU_PAGE_FAILED"))
     _finish_scroller(options, background)
     return True
 
@@ -292,7 +308,9 @@ def build(options: Any) -> None:
     """Add the `Mods` entry to a freshly built main options page (called by
     the `ui.Options.showMain` hook in `hooks.py`)."""
     if _pages:
-        _simple_row(options, "Mods", f"{len(_pages)} mod page" + ("" if len(_pages) == 1 else "s"),
+        count = len(_pages)
+        _simple_row(options, _texts.T("MENU_MODS_TITLE"),
+                    _texts.T("MENU_MODS_ONE" if count == 1 else "MENU_MODS_MANY", count=count),
                     lambda: open_hub(options), None)
 
 
@@ -311,10 +329,10 @@ def on_quit(options: Any) -> bool:
 
 # -- pause menu ---------------------------------------------------------------
 
-_pause_buttons: list[tuple[str, Callable[[], None], Mod | None]] = []
+_pause_buttons: list[tuple[lang.Text, Callable[[], None], Mod | None]] = []
 
 
-def pause_button(label: str, on_click: Callable[[], None]) -> Registration:
+def pause_button(label: lang.Text, on_click: Callable[[], None]) -> Registration:
     """Add a button to the pause menu (before "Retry"), for the normal hero and
     Richter alike. `on_click()` runs when it is chosen; the pause menu stays
     open (close it yourself if the action needs the game running)."""
@@ -385,6 +403,7 @@ def _add_pause_button(pause: Any, label: str, callback: Callable[[], None]) -> N
 def build_pause(pause: Any) -> None:
     """Add every registered button to a freshly built pause menu."""
     for label, on_click, owner in tuple(_pause_buttons):
+        label = str(lang.render(label))
         try:
             _add_pause_button(pause, label, _guarded(owner, label, on_click))
         except Exception:
