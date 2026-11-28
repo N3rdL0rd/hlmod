@@ -121,9 +121,6 @@ Things that pass their tests but were never seen in the real game:
 - **Saves.** Mod slot data does not follow Steam Cloud (dcmod warns once). A design exists in
   `reports/cloud-sync-design.md` (opt-in `saves.sync(...)`, one bundle per slot written through
   the game's own `File.saveBytes`); it is not implemented.
-- **`hscript`.** The game's mod layer is Workshop-only and exposes a hard whitelist to scripts.
-  `reports/hscript-exposure.md` recommends a `dcmod.scripts` MVP (expose registry plus the
-  `exposeTypesAndFunctions` hook plus a `load_dir` helper); not implemented.
 - **`hxbit`.** Not hookable from hlmod yet; `reports/hxbit-hooking.md` recommends serializer
   events (`begin/endSave`, `begin/endLoad`) first. Not implemented.
 - **`dcmod.console`.** `addCommand` could now take native callbacks through
@@ -131,8 +128,9 @@ Things that pass their tests but were never seen in the real game:
 - **Cleanup after the `ref` work.** Remove the `Data.loadFrom`/`Save.delete` workarounds once
   verified live.
 - **Builds.** Two seeded build hashes are unverified; add more builds via `dcmod/builds.py`.
-- **Interplay with the game's own mod layer** (`tool.mod.ModManager`, `CDBManager`): see the
-  hscript report; nothing beyond the reload hook is implemented.
+- **Interplay with the game's own mod layer.** dcmod now hooks `ScriptManager.loadScripts`/`reset` to run
+  Workshop `hlmod/*.hx` scripts (see the `hscript` bullet in section 1). `CDBManager` and the game's
+  own mod pak loading are only studied (`reports/hscript-exposure.md`, layered paks study in `docs/heaps.md`).
 
 - **DCCM compatibility.** Deferred: porting DCCM mods to hlmod is the supported path. A feasibility
   study (hosting .NET inside `hl`, `reports/dccm-on-hlmod-vm.md`, local only) found it possible on Linux but
