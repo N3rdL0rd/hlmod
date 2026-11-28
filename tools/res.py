@@ -7,7 +7,7 @@
     res.py pak merge merged.pak base.pak mod_a.pak mod_b.pak   (later wins)
     res.py pak verify res.pak
     res.py cdb diff base.cdb modified.cdb -o patch.json        (a heaps.cdb patch document)
-    res.py cdb apply base.cdb patch.json -o patched.cdb
+    res.py cdb apply base.cdb patch.json -o patched.cdb        (add / modify / edit / remove; fields removed with {"$remove": true})
 
 Uses the same `mods/heaps/pak.py` and `cdb.py` the runtime does, loaded by
 path so no game (and no native `hlmod` module) is needed. `base.cdb` may also
@@ -113,8 +113,9 @@ def main() -> int:
         if args.command == "diff":
             patch = read_cdb(args.base).diff(read_cdb(args.modified))
             Path(args.output).write_text(json.dumps(patch, indent=2, ensure_ascii=False), encoding="utf-8")
-            print(f"{sum(len(v.get('add', [])) + len(v.get('modify', {})) + len(v.get('remove', [])) for v in patch.values())}"
-                  f" changes across {len(patch)} sheets")
+            total = sum(len(v.get("add", [])) + len(v.get("modify", {})) + len(v.get("remove", []))
+                        + sum(len(steps) for steps in v.get("edit", {}).values()) for v in patch.values())
+            print(f"{total} changes across {len(patch)} sheets")
         else:
             db = read_cdb(args.base)
             db.apply(json.loads(Path(args.patch).read_text(encoding="utf-8")))

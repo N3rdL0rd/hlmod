@@ -24,7 +24,7 @@ import logging
 from typing import Any
 
 from heaps import cdb
-from heaps.cdb import CastleDB, CdbError, Problem, Sheet
+from heaps.cdb import CastleDB, CdbError, CustomType, Problem, Sheet
 from modcore import Registration
 
 _log = logging.getLogger("dcmod.data")
@@ -32,8 +32,9 @@ _log = logging.getLogger("dcmod.data")
 # `item.group` values of the weapon groups (Melee, Ranged, Shield).
 WEAPON_GROUPS = (4, 5, 6)
 
-__all__ = ["CastleDB", "CdbError", "Problem", "Sheet", "WEAPON_GROUPS", "add", "apply_file", "clone",
-           "clone_weapon", "modify", "patch", "remove", "set"]
+__all__ = ["CastleDB", "CdbError", "CustomType", "Problem", "Sheet", "WEAPON_GROUPS", "add", "append", "apply_file",
+           "clone", "clone_weapon", "edit", "insert", "merge_list", "modify", "patch", "remove", "remove_at", "set",
+           "unset"]
 
 
 def patch(*, priority: int = 0):
@@ -50,16 +51,52 @@ def modify(sheet: str, key: Any, changes: dict[str, Any] | None = None, **fields
     return cdb.modify(sheet, key, changes, **fields)
 
 
-def set(sheet: str, key: Any, path: str, value: Any) -> Registration:
+def set(sheet: str, key: Any, path: str, value: Any, *, priority: int = 0) -> Registration:
     """Set one value inside a line by path, leaving the rest alone:
     `data.set("weapon", "Rapier", "strikeChain[2].power[0]", 40)`. Paths use
-    `.` for fields and `[n]` for list items; a bad path is logged with the
-    failing segment and what exists."""
-    return cdb.set(sheet, key, path, value)
+    `.` for fields, `[n]` for list items and `[field=value]` for the item whose
+    field equals value; a bad path is logged with the failing segment and what
+    exists. Enum columns take the constructor name, flags columns a list of
+    flag names."""
+    return cdb.set(sheet, key, path, value, priority=priority)
 
 
-def remove(sheet: str, key: Any) -> Registration:
-    return cdb.remove(sheet, key)
+def unset(sheet: str, key: Any, path: str, *, missing_ok: bool = False, priority: int = 0) -> Registration:
+    """Delete one field inside a line by path so the game's default applies:
+    `data.unset("weapon", "Rapier", "strikeChain[1].fxId")`."""
+    return cdb.unset(sheet, key, path, missing_ok=missing_ok, priority=priority)
+
+
+def append(sheet: str, key: Any, path: str, value: Any, *, priority: int = 0) -> Registration:
+    """Add an item at the end of a nested list: `data.append("weapon", "Rapier", "strikeChain", {...})`."""
+    return cdb.append(sheet, key, path, value, priority=priority)
+
+
+def insert(sheet: str, key: Any, path: str, index: int, value: Any, *, priority: int = 0) -> Registration:
+    """Insert an item before position `index` of a nested list."""
+    return cdb.insert(sheet, key, path, index, value, priority=priority)
+
+
+def remove_at(sheet: str, key: Any, path: str, *, priority: int = 0) -> Registration:
+    """Remove the nested list item `path` ends in (`"strikeChain[1]"`)."""
+    return cdb.remove_at(sheet, key, path, priority=priority)
+
+
+def merge_list(sheet: str, key: Any, path: str, items: list[dict[str, Any]], *, key_field: str | None = None,
+               priority: int = 0) -> Registration:
+    """Keyed merge into a nested list: items whose `key_field` (default: the sub-sheet's id column)
+    already exists are updated field by field, new ones are appended."""
+    return cdb.merge_list(sheet, key, path, items, key=key_field, priority=priority)
+
+
+def edit(sheet: str, key: Any, operations: list[dict[str, Any]], *, priority: int = 0) -> Registration:
+    """Run several path operations (`set`/`unset`/`append`/`insert`/`remove`/`merge`, see
+    `CastleDB.apply`) on one line, all or nothing."""
+    return cdb.edit(sheet, key, operations, priority=priority)
+
+
+def remove(sheet: str, key: Any, *, priority: int = 0) -> Registration:
+    return cdb.remove(sheet, key, priority=priority)
 
 
 def clone(sheet: str, source: Any, new_key: Any, changes: dict[str, Any] | None = None,
@@ -69,9 +106,9 @@ def clone(sheet: str, source: Any, new_key: Any, changes: dict[str, Any] | None 
     return cdb.clone(sheet, source, new_key, changes, **fields)
 
 
-def apply_file(path) -> Registration:
+def apply_file(path, *, priority: int = 0) -> Registration:
     """Apply a JSON patch document (see `CastleDB.apply`) when the data loads."""
-    return cdb.apply_file(path)
+    return cdb.apply_file(path, priority=priority)
 
 
 def clone_weapon(source: str, new_id: str, *, item: dict[str, Any] | None = None,

@@ -35,6 +35,17 @@ Offline (no game, `tools/res.py`) the same model edits files:
 Lines are the *live* parsed JSON dicts: edit them in place or use the
 helpers. The "key" of a line is its CastleDB unique-id column (type `0`),
 falling back to a column named `id`/`item`/`name`.
+
+Part of a line is edited by path, without replacing the surrounding list, so
+mods touching different strikes compose:
+
+    cdb.set("weapon", "Rapier", "strikeChain[1].power[0]", 40)
+    cdb.unset("weapon", "Rapier", "strikeChain[0].fxId")         # field removal
+    cdb.append("weapon", "Rapier", "strikeChain", {...})         # also insert, remove_at, merge_list
+
+Patch documents add `"edit"` operations and the `{"$remove": true}` marker for
+field removal; enum, flags and custom-type columns accept names and tuples on
+`set`. See docs/heaps.md.
 """
 
 from __future__ import annotations
@@ -60,7 +71,10 @@ class CdbError(ValueError):
 
 
 _MISSING: Any = object()
-_PATH_TOKEN = re.compile(r"(?:(?P<dot>\.)?(?P<field>[A-Za-z_][\w-]*))|\[(?P<index>-?\d+)\]")
+_PATH_TOKEN = re.compile(r"(?:(?P<dot>\.)?(?P<field>[A-Za-z_][\w-]*))|\[(?P<index>-?\d+)\]"
+                        r"|\[(?P<kfield>[A-Za-z_][\w-]*)=(?P<kvalue>[^\]]*)\]")
+_SAFE_FIELD = re.compile(r"[A-Za-z_][\w-]*\Z")
+REMOVE_KEY = "$remove"
 
 
 def _show(names: Any, limit: int = 14) -> str:
@@ -85,8 +99,13 @@ def _parse_path(path: str, context: str = "") -> list[tuple[str, Any]]:
         bad_dot = match is not None and match["dot"] and not segments
         if match is None or bad_dot or (match["field"] and segments and not match["dot"]):
             raise CdbError(f"{context}: bad path {path!r} at offset {position} ({path[position:]!r}); "
-                           "use 'field', 'field.sub', 'list[0]', 'list[-1].field'")
-        segments.append(("field", match["field"]) if match["field"] else ("index", int(match["index"])))
+                           "use 'field', 'field.sub', 'list[0]', 'list[-1].field', 'list[id=Name].field'")
+        if match["field"]:
+            segments.append(("field", match["field"]))
+        elif match["kfield"]:
+            segments.append(("select", (match["kfield"], match["kvalue"])))
+        else:
+            segments.append(("index", int(match["index"])))
         position = match.end()
     if segments[0][0] != "field":
         raise CdbError(f"{context}: path {path!r} must start with a field name")
@@ -118,7 +137,224 @@ _PRIMITIVE_TYPES = {
     "0": (str, "a string"), "1": (str, "a string"), "13": (str, "a string"), "6": (str, "a key string"),
     "2": (bool, "true/false"), "3": (int, "an integer"), "4": ((int, float), "a number"),
     "10": (int, "an integer"), "11": (int, "an integer color"), "8": (list, "a list"), "17": (dict, "an object"),
+    "7": (str, "an image hash string"),
 }
+
+# CastleDB column type codes (`typeStr` is "<code>" or "<code>:<argument>"). 12 (layer) and 15 (tile layer)
+# are known but their values are not inspected; anything else is passed through with a one-time note.
+_TYPE_NAMES = {
+    "0": "id", "1": "string", "2": "bool", "3": "int", "4": "float", "5": "enum", "6": "ref", "7": "image",
+    "8": "list", "9": "custom", "10": "flags", "11": "color", "12": "layer", "13": "file", "14": "tilepos",
+    "15": "tile layer", "16": "dynamic", "17": "properties", "18": "x/y vector",
+}
+_TILEPOS_KEYS = {"file": str, "size": int, "x": int, "y": int, "width": int, "height": int}
+_TILEPOS_REQUIRED = ("file", "size", "x", "y")
+
+_noted: set[str] = _set()
+
+
+def _note(message: str) -> None:
+    """Log `message` at INFO, once per process."""
+    if message not in _noted:
+        _noted.add(message)
+        _log.info(message)
+
+
+def is_remove_marker(value: Any) -> bool:
+    """True for the patch-document marker `{"$remove": true}`: as a field value in `modify` (or a keyed
+    merge) it removes the field instead of setting it."""
+    return isinstance(value, dict) and len(value) == 1 and value.get(REMOVE_KEY) is True
+
+
+def _values(argument: str) -> list[str]:
+    return argument.split(",") if argument else []
+
+
+def _near(word: Any, options: Any) -> str:
+    close = difflib.get_close_matches(str(word), [str(o) for o in options], n=3)
+    return f"; did you mean {', '.join(repr(n) for n in close)}?" if close else ""
+
+
+def _plain(value: Any) -> Any:
+    """Tuples -> lists, recursively (JSON has no tuples)."""
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    if isinstance(value, dict):
+        return {name: _plain(item) for name, item in value.items()}
+    return value
+
+
+@dataclass(frozen=True)
+class CustomType:
+    """A CastleDB custom type (`customTypes` in the document): an enum whose constructors may take
+    arguments. A value is the constructor name (a string, when it takes no arguments) or a list
+    `["Name", arg1, arg2...]`; a trailing optional argument may be left out."""
+
+    name: str
+    cases: dict[str, list[dict[str, Any]]]   # constructor name -> its argument columns (name, typeStr, opt)
+
+    def signature(self, case: str) -> str:
+        """`Case(x: 3, y: 4?)`: the constructor with its argument names and `typeStr`s (`?` = optional)."""
+        parts = [f"{arg['name']}: {arg['typeStr']}{'?' if arg.get('opt') else ''}" for arg in self.cases[case]]
+        return f"{case}({', '.join(parts)})"
+
+
+def _coerce_value(db: "CastleDB | None", column: dict[str, Any], value: Any, where: str) -> Any:
+    """Convert a Python-friendly `value` to what a `column` stores: an enum constructor name -> its
+    index, a list of flag names -> the bit mask, a tuple `("Case", arg...)` -> the list a custom type
+    stores (enum/flags arguments converted too). Anything else is returned unchanged; wrong shapes are
+    left for `validate`/`_check_value` to report precisely. Raises `CdbError` for an unknown name."""
+    code, _, argument = str(column.get("typeStr", "")).partition(":")
+    if value is None:
+        return value
+    if code == "5" and isinstance(value, str):
+        names = _values(argument)
+        if value not in names:
+            raise CdbError(f"{where}: {value!r} is not a value of this enum ({_show(names)}){_near(value, names)}")
+        return names.index(value)
+    if code == "10" and isinstance(value, (str, list, tuple, frozenset, _set)):
+        names = _values(argument)
+        mask = 0
+        for flag in ([value] if isinstance(value, str) else value):
+            if not isinstance(flag, str) or flag not in names:
+                raise CdbError(f"{where}: {flag!r} is not a flag of this column ({_show(names)}){_near(flag, names)}")
+            mask |= 1 << names.index(flag)
+        return mask
+    if code == "9":
+        return _coerce_custom(db, argument, value, where)
+    return value
+
+
+def _coerce_custom(db: "CastleDB | None", name: str, value: Any, where: str) -> Any:
+    ctype = db.custom_type(name) if db is not None else None
+    if isinstance(value, str):
+        parts, as_text = [value], True
+    elif isinstance(value, (list, tuple)) and value:
+        parts, as_text = list(value), False
+    else:
+        return _plain(value)
+    if ctype is None or not isinstance(parts[0], str) or parts[0] not in ctype.cases:
+        return _plain(value) if not as_text else value        # `_check_custom` reports what is wrong
+    specs = ctype.cases[parts[0]]
+    out = [parts[0]]
+    for position, argument in enumerate(parts[1:]):
+        if position < len(specs):
+            argument = _coerce_value(db, specs[position], argument, f"{where}, argument {position + 1} {specs[position].get('name')!r}")
+        out.append(_plain(argument))
+    return value if as_text else out
+
+
+def _decode_value(db: "CastleDB | None", column: dict[str, Any], value: Any) -> Any:
+    """The inverse of `_coerce_value` for reading: enum index -> name, flags mask -> list of names,
+    custom value -> `"Case"` or `("Case", args...)`. Values that do not fit are returned as stored."""
+    code, _, argument = str(column.get("typeStr", "")).partition(":")
+    names = _values(argument)
+    if code == "5" and isinstance(value, int) and not isinstance(value, bool) and 0 <= value < len(names):
+        return names[value]
+    if code == "10" and isinstance(value, int) and not isinstance(value, bool) and 0 <= value < (1 << len(names)):
+        return [name for bit, name in enumerate(names) if value >> bit & 1]
+    if code == "9" and db is not None and (ctype := db.custom_type(argument)) is not None:
+        if isinstance(value, str):
+            return value
+        if isinstance(value, list) and value and isinstance(value[0], str) and value[0] in ctype.cases:
+            specs = ctype.cases[value[0]]
+            return (value[0], *(_decode_value(db, specs[i], item) if i < len(specs) else item
+                               for i, item in enumerate(value[1:])))
+    return value
+
+
+def _merge_object(target: dict[str, Any], changes: dict[str, Any]) -> None:
+    """Merge `changes` into `target`: objects merge recursively, `{"$remove": true}` removes the field,
+    everything else (lists included) replaces."""
+    for name, value in changes.items():
+        if is_remove_marker(value):
+            target.pop(name, None)
+        elif isinstance(value, dict) and isinstance(target.get(name), dict):
+            _merge_object(target[name], value)
+        else:
+            target[name] = copy.deepcopy(value)
+
+
+def _set_op(path: str, value: Any) -> dict[str, Any]:
+    return {"op": "set", "path": path, "value": copy.deepcopy(value)}
+
+
+def _diff_line(old: dict[str, Any], new: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """(`modify` fields, `edit` operations) turning line `old` into `new`."""
+    fields: dict[str, Any] = {name: {REMOVE_KEY: True} for name in old if name not in new}
+    steps: list[dict[str, Any]] = []
+    for name, value in new.items():
+        before = old.get(name, _MISSING)
+        if before is not _MISSING and before == value:
+            continue
+        if before is _MISSING or not _SAFE_FIELD.match(name):
+            fields[name] = copy.deepcopy(value)
+            continue
+        sub: list[dict[str, Any]] = []
+        if _diff_into(name, before, value, sub) and not (len(sub) == 1 and sub[0]["op"] == "set" and sub[0]["path"] == name):
+            steps.extend(sub)
+        else:
+            fields[name] = copy.deepcopy(value)
+    return fields, steps
+
+
+def _diff_into(path: str, old: Any, new: Any, ops: list[dict[str, Any]]) -> bool:
+    """Append to `ops` the path edits turning `old` into `new` at `path`. False when that cannot be
+    expressed (a key that is not path-safe): the caller then replaces the whole value."""
+    if old == new:
+        return True
+    if isinstance(old, dict) and isinstance(new, dict):
+        local: list[dict[str, Any]] = []
+        for name in old:
+            if name not in new:
+                if not _SAFE_FIELD.match(name):
+                    return False
+                local.append({"op": "unset", "path": f"{path}.{name}"})
+        for name, value in new.items():
+            if not _SAFE_FIELD.match(name):
+                return False
+            child = f"{path}.{name}"
+            if name not in old:
+                local.append(_set_op(child, value))
+            else:
+                _diff_element(child, old[name], value, local)
+        ops.extend(local)
+        return True
+    if isinstance(old, list) and isinstance(new, list) and all(isinstance(item, dict) for item in old + new):
+        ops.extend(_diff_list(path, old, new))
+        return True
+    ops.append(_set_op(path, new))
+    return True
+
+
+def _diff_element(path: str, old: Any, new: Any, ops: list[dict[str, Any]]) -> None:
+    sub: list[dict[str, Any]] = []
+    if _diff_into(path, old, new, sub):
+        ops.extend(sub)
+    else:
+        ops.append(_set_op(path, new))
+
+
+def _diff_list(path: str, old: list[Any], new: list[Any]) -> list[dict[str, Any]]:
+    """Operations turning list `old` into `new`, back to front so that the positions each operation
+    names are still valid when it runs. Items are aligned by content, so an inserted strike does not
+    turn every later one into an edit."""
+    matcher = difflib.SequenceMatcher(None, [json.dumps(item, sort_keys=True) for item in old],
+                                      [json.dumps(item, sort_keys=True) for item in new], autojunk=False)
+    ops: list[dict[str, Any]] = []
+    for tag, i1, i2, j1, j2 in reversed(matcher.get_opcodes()):
+        if tag == "equal":
+            continue
+        pair = min(i2 - i1, j2 - j1)
+        for offset in range(pair):
+            _diff_element(f"{path}[{i1 + offset}]", old[i1 + offset], new[j1 + offset], ops)
+        ops.extend({"op": "remove", "path": f"{path}[{index}]"} for index in range(i2 - 1, i1 + pair - 1, -1))
+        for extra, item in enumerate(new[j1 + pair:j2]):
+            if i2 == len(old):
+                ops.append({"op": "append", "path": path, "value": copy.deepcopy(item)})
+            else:
+                ops.append({"op": "insert", "path": path, "at": i2 + extra, "value": copy.deepcopy(item)})
+    return ops
 
 
 class Sheet:
@@ -251,22 +487,42 @@ class Sheet:
 
     def modify(self, key_value: Any, changes: dict[str, Any] | None = None, **fields: Any) -> dict[str, Any]:
         """Replace the given fields of an existing line (each value replaces
-        that field whole; nested sub-sheet lists are not merged)."""
+        that field whole; nested sub-sheet lists are not merged - use `set`,
+        `append`, `insert`, `remove_at` or `merge_list` to touch part of one).
+        A value of `{"$remove": true}` removes the field instead, so the game's
+        default applies. Values for enum, flags and custom-type columns are
+        converted as `set` does; a bad one raises before anything changes."""
         line = self.find(key_value)
-        line.update(changes or {})
-        line.update(fields)
+        updates = {**(changes or {}), **fields}
+        columns = {column["name"]: column for column in self.columns}
+        converted = {name: self._coerce(columns.get(name), value, key_value, name)
+                     for name, value in updates.items() if not is_remove_marker(value)}
+        for name, value in updates.items():
+            if is_remove_marker(value):
+                line.pop(name, None)
+            else:
+                line[name] = converted[name]
         return line
 
     # -- path access ------------------------------------------------------
 
-    def get(self, key_value: Any, path: str, default: Any = _MISSING) -> Any:
+    def get(self, key_value: Any, path: str, default: Any = _MISSING, *, decode: bool = False) -> Any:
         """Read inside a line: `sheet.get("RapierBase", "strikeChain[2].power[0]")`.
-        Paths use `.` for object fields and `[n]` (negative counts from the
-        end) for list items. A path that does not exist raises `CdbError`
-        naming the failing segment and what is there, unless `default` is given."""
+        Paths use `.` for object fields, `[n]` (negative counts from the
+        end) for list items and `[field=value]` for the list item whose
+        `field` equals `value`. A path that does not exist raises `CdbError`
+        naming the failing segment and what is there, unless `default` is given.
+        `decode=True` turns an enum index into its name, a flags mask into the
+        list of flag names and a custom-type value into `"Case"` /
+        `("Case", args...)` - the forms `set` accepts."""
         try:
-            container, last, _ = self._descend(key_value, path)
-            return self._read(container, last, key_value, path)
+            container, last, columns, _ = self._descend(key_value, path)
+            value = self._read(container, last, key_value, path)
+            if decode and last[0] == "field":
+                column = next((c for c in columns or () if c["name"] == last[1]), None)
+                if column is not None:
+                    value = _decode_value(self.db, column, value)
+            return value
         except CdbError:
             if default is _MISSING:
                 raise
@@ -276,20 +532,204 @@ class Sheet:
         """Replace one value inside a line, leaving everything around it alone:
         `sheet.set("RapierBase", "strikeChain[2].power[0]", 40)`. The last
         segment may name a field the line does not have yet, as long as the
-        sheet has such a column. Returns the line."""
-        container, last, columns = self._descend(key_value, path)
+        sheet has such a column. Into an enum column you may set the
+        constructor name, into a flags column a list of flag names, into a
+        custom-type column a tuple `("Case", arg...)`; they are converted to
+        what the file stores and an invalid one raises `CdbError` saying
+        precisely what is wrong. Returns the line."""
+        container, last, columns, _ = self._descend(key_value, path)
         kind, where = last[0], last[1]
         if kind == "field":
             if not isinstance(container, dict):
                 raise self._error(key_value, path, f"cannot set field {where!r}: the value before it is not an object")
+            column = next((c for c in columns or () if c["name"] == where), None)
             if where not in container and columns is not None:
                 names = [column["name"] for column in columns]
                 if where not in names and where not in self._implicit():
                     raise self._error(key_value, path, f"no column {where!r}; columns: {_show(names)}")
-            container[where] = value
+            container[where] = self._coerce(column, value, key_value, path)
         else:
-            self._index(container, where, key_value, path)[0][where] = value
+            items, index = self._position(container, last, key_value, path)
+            items[index] = value
         return self.find(key_value)
+
+    def remove_field(self, key_value: Any, path: str, *, missing_ok: bool = False) -> dict[str, Any]:
+        """Delete one field inside a line, so the game's default applies:
+        `sheet.remove_field("RapierBase", "strikeChain[1].fxId")`. The path
+        must end in a field (list items go through `remove_at`); a field the
+        line does not have raises `CdbError` unless `missing_ok`. A line's own
+        key cannot be removed. Returns the line."""
+        container, last, _, _ = self._descend(key_value, path)
+        if last[0] != "field":
+            raise self._error(key_value, path, "remove_field needs a path ending in a field; use remove_at for list items")
+        if not isinstance(container, dict):
+            raise self._error(key_value, path, f"cannot remove field {last[1]!r}: the value before it is {_kind(container)}, not an object")
+        if last[1] not in container:
+            if missing_ok:
+                return self.find(key_value)
+            raise self._error(key_value, path, f"no field {last[1]!r} to remove; has: {_show(container)}")
+        if container is self.find(key_value) and last[1] == self.key:
+            raise self._error(key_value, path, f"cannot remove {last[1]!r}: it is the line's key")
+        del container[last[1]]
+        return self.find(key_value)
+
+    def append(self, key_value: Any, path: str, value: Any) -> dict[str, Any]:
+        """Add `value` at the end of the list at `path` (a list column with no
+        value yet becomes `[value]`): `sheet.append("Rapier", "strikeChain", {...})`."""
+        items, _ = self._list_at(key_value, path)
+        items.append(value)
+        return self.find(key_value)
+
+    def insert(self, key_value: Any, path: str, index: int, value: Any) -> dict[str, Any]:
+        """Insert `value` before position `index` of the list at `path`
+        (`0..len`; negative counts from the end like `list.insert`)."""
+        items, _ = self._list_at(key_value, path)
+        if isinstance(index, bool) or not isinstance(index, int) or not -len(items) <= index <= len(items):
+            raise self._error(key_value, path, f"cannot insert at {index!r}: the list has {len(items)} items (valid positions 0..{len(items)})")
+        items.insert(index, value)
+        return self.find(key_value)
+
+    def remove_at(self, key_value: Any, path: str) -> Any:
+        """Remove the list item `path` ends in (`strikeChain[1]`, `list[-1]`,
+        `list[id=Name]`) and return it."""
+        container, last, _, _ = self._descend(key_value, path)
+        if last[0] == "field":
+            raise self._error(key_value, path, "remove_at needs a path ending in [n] or [field=value]; use remove_field for object fields")
+        items, index = self._position(container, last, key_value, path)
+        return items.pop(index)
+
+    def list_key(self, key_value: Any, path: str) -> str | None:
+        """The field that identifies the items of the list at `path`: the
+        unique-id column of its sub-sheet (`sheet@column`), else that
+        sub-sheet's display column, else a column named like `id`/`item`/`name`;
+        None if the sheet declares none (pass `key=` to `merge_list`)."""
+        _, sub = self._list_at(key_value, path, create=False)
+        return self._sub_key(sub)
+
+    def merge_list(self, key_value: Any, path: str, items: list[dict[str, Any]], *, key: str | None = None) -> dict[str, Any]:
+        """Keyed merge into the list at `path`: for each object in `items`,
+        the existing item with the same `key` field is updated (objects merge
+        recursively, everything else is replaced, `{"$remove": true}` removes a
+        field); an item with a new key is appended. Other items and the order
+        of existing ones are untouched, so two mods merging different keys
+        compose. `key` defaults to `list_key`. Nothing changes if any item is
+        invalid."""
+        current, sub = self._list_at(key_value, path)
+        name = key or self._sub_key(sub)
+        if name is None:
+            raise self._error(key_value, path, f"the items of {sub!r} have no identifying column; pass key=")
+        work = copy.deepcopy(current)
+        positions: dict[Any, int] = {}
+        for index, item in enumerate(work):
+            if isinstance(item, dict) and name in item:
+                positions.setdefault(json.dumps(item[name]), index)
+        for item in items:
+            if not isinstance(item, dict) or name not in item:
+                raise self._error(key_value, path, f"merge item {item!r} needs a {name!r} field")
+            ident = json.dumps(item[name])
+            if ident in positions:
+                _merge_object(work[positions[ident]], item)
+            else:
+                positions[ident] = len(work)
+                work.append(copy.deepcopy(item))
+        current[:] = work
+        return self.find(key_value)
+
+    def edit(self, key_value: Any, operations: list[dict[str, Any]]) -> dict[str, Any]:
+        """Run a list of path operations on one line, as a patch document's
+        `"edit"` does: `{"op": "set", "path": ..., "value": ...}`, `unset`
+        (`path`), `append` (`path`, `value`), `insert` (`path`, `at`, `value`),
+        `remove` (`path` ending in `[n]`/`[field=value]`) and `merge` (`path`,
+        `value`: list, optional `key`). All or nothing: a failing operation
+        restores the line and names the operation."""
+        line = self.find(key_value)
+        backup = copy.deepcopy(line)
+        try:
+            for number, operation in enumerate(operations):
+                try:
+                    self._run(key_value, operation)
+                except CdbError as error:
+                    raise CdbError(f"edit #{number} {operation!r}: {error}") from None
+        except Exception:
+            line.clear()
+            line.update(backup)
+            raise
+        return line
+
+    _OPERATIONS = {"set": {"value"}, "unset": _set(), "append": {"value"}, "insert": {"at", "value"},
+                   "remove": _set(), "merge": {"value", "key"}}
+
+    def _run(self, key_value: Any, operation: Any) -> None:
+        if not isinstance(operation, dict) or operation.get("op") not in self._OPERATIONS:
+            raise CdbError(f"an operation is an object with 'op' one of {_show(self._OPERATIONS)}")
+        verb, path = operation["op"], operation.get("path")
+        if not isinstance(path, str):
+            raise CdbError(f"{verb} needs a 'path' string")
+        extra = _set(operation) - {"op", "path"} - self._OPERATIONS[verb]
+        if extra:
+            raise CdbError(f"{verb} does not take {sorted(extra)}")
+        required = self._OPERATIONS[verb] - {"key"}
+        missing = required - _set(operation)
+        if missing:
+            raise CdbError(f"{verb} needs {sorted(missing)}")
+        value = copy.deepcopy(operation.get("value"))
+        if verb == "set":
+            self.set(key_value, path, value)
+        elif verb == "unset":
+            self.remove_field(key_value, path)
+        elif verb == "append":
+            self.append(key_value, path, value)
+        elif verb == "insert":
+            self.insert(key_value, path, operation["at"], value)
+        elif verb == "remove":
+            self.remove_at(key_value, path)
+        else:
+            if not isinstance(value, list):
+                raise CdbError(f"merge needs 'value' to be a list of objects, not {_kind(value)}")
+            self.merge_list(key_value, path, value, key=operation.get("key"))
+
+    def _coerce(self, column: dict[str, Any] | None, value: Any, key_value: Any, path: str) -> Any:
+        """`value` converted for `column` (see `set`), checked when the column is an enum, flags or custom
+        type; `CdbError` otherwise untouched."""
+        if column is None:
+            return value
+        where = f"{self.name} {key_value!r}, path {path!r}" if key_value is not None else path
+        value = _coerce_value(self.db, column, value, where)
+        code = str(column.get("typeStr", "")).partition(":")[0]
+        if code in ("5", "9", "10") and value is not None:
+            problems: list[Problem] = []
+            db = self.db if self.db is not None else CastleDB({"sheets": []})
+            db._check_value(self, column, value, key_value, self.name, path, problems, {})
+            problems = [p for p in problems if p.kind != "dangling-ref"]
+            if problems:
+                raise CdbError(f"{where}: " + "; ".join(p.message for p in problems))
+        return value
+
+    def _sub_key(self, sub_name: str) -> str | None:
+        if self.db is None or sub_name not in self.db:
+            return None
+        return self.db[sub_name].key
+
+    def _list_at(self, key_value: Any, path: str, *, create: bool = True) -> tuple[list, str]:
+        """The list `path` names and the name of its sub-sheet. A list column the line has no value for
+        is created empty when `create`."""
+        container, last, columns, sheet_name = self._descend(key_value, path)
+        if last[0] == "field":
+            if not isinstance(container, dict):
+                raise self._error(key_value, path, f"cannot read field {last[1]!r}: the value before it is {_kind(container)}, not an object")
+            if last[1] not in container:
+                column = next((c for c in columns or () if c["name"] == last[1]), None)
+                if create and column is not None and str(column.get("typeStr")) == "8":
+                    container[last[1]] = []
+                else:
+                    raise self._error(key_value, path, f"no field {last[1]!r}; has: {_show(container)}")
+            current, sheet_name = container[last[1]], f"{sheet_name}@{last[1]}"
+        else:
+            items, index = self._position(container, last, key_value, path)
+            current = items[index]
+        if not isinstance(current, list):
+            raise self._error(key_value, path, f"{path!r} is {_kind(current)}, not a list")
+        return current, sheet_name
 
     def _implicit(self) -> set[str]:
         props = self.data.get("props", {})
@@ -298,28 +738,42 @@ class Sheet:
     def _error(self, key_value: Any, path: str, message: str) -> CdbError:
         return CdbError(f"{self.name} {key_value!r}, path {path!r}: {message}")
 
-    def _index(self, container: Any, index: int, key_value: Any, path: str) -> tuple[list, int]:
+    def _position(self, container: Any, segment: tuple[str, Any], key_value: Any, path: str) -> tuple[list, int]:
+        """(list, index) for an `index` or `select` segment applied to `container`."""
+        kind, where = segment
         if not isinstance(container, list):
-            raise self._error(key_value, path, f"[{index}] needs a list, found {_kind(container)}")
-        if not -len(container) <= index < len(container):
-            valid = f"0..{len(container) - 1}" if container else "it is empty"
-            raise self._error(key_value, path, f"index [{index}] is out of range ({len(container)} items; {valid})")
-        return container, index
+            shown = f"[{where}]" if kind == "index" else "[{}={}]".format(*where)
+            raise self._error(key_value, path, f"{shown} needs a list, found {_kind(container)}")
+        if kind == "index":
+            if not -len(container) <= where < len(container):
+                valid = f"0..{len(container) - 1}" if container else "it is empty"
+                raise self._error(key_value, path, f"index [{where}] is out of range ({len(container)} items; {valid})")
+            return container, where
+        field, text = where
+        found = [i for i, item in enumerate(container)
+                 if isinstance(item, dict) and field in item and (item[field] == text or str(item[field]) == text)]
+        if not found:
+            have = [str(item[field]) for item in container if isinstance(item, dict) and field in item]
+            raise self._error(key_value, path, f"no list item with {field}={text!r}; has: {_show(have)}")
+        if len(found) > 1:
+            raise self._error(key_value, path, f"[{field}={text}] is ambiguous: items {_show(found)} all match")
+        return container, found[0]
 
     def _read(self, container: Any, segment: tuple[str, Any], key_value: Any, path: str) -> Any:
         kind, where = segment
-        if kind == "index":
-            container, where = self._index(container, where, key_value, path)
-            return container[where]
+        if kind != "field":
+            items, index = self._position(container, segment, key_value, path)
+            return items[index]
         if not isinstance(container, dict):
             raise self._error(key_value, path, f"cannot read field {where!r}: the value before it is {_kind(container)}, not an object")
         if where not in container:
             raise self._error(key_value, path, f"no field {where!r}; has: {_show(container)}")
         return container[where]
 
-    def _descend(self, key_value: Any, path: str) -> tuple[Any, tuple[str, Any], list | None]:
-        """Walk all but the last segment. Returns (container, last segment,
-        the container's schema columns when known)."""
+    def _descend(self, key_value: Any, path: str) -> tuple[Any, tuple[str, Any], list | None, str]:
+        """Walk all but the last segment. Returns (container, last segment, the
+        container's schema columns when known, the sheet name that schema is
+        from - `weapon@strikeChain` for items of that list)."""
         segments = _parse_path(path, f"{self.name} {key_value!r}")
         current: Any = self.find(key_value)
         columns: list | None = self.columns
@@ -341,9 +795,9 @@ class Sheet:
                     columns = self.db[sheet_name].columns
                 current = current[where]
             else:
-                container, where = self._index(current, where, key_value, path)
-                current = container[where]
-        return current, segments[-1], columns
+                items, index = self._position(current, segment, key_value, path)
+                current = items[index]
+        return current, segments[-1], columns, sheet_name
 
     def remove(self, key_value: Any) -> dict[str, Any]:
         index = self.index_of(key_value)
@@ -416,37 +870,74 @@ class CastleDB:
         """Apply a patch document, as produced by `diff` or written by hand:
 
             {"item": {"add":    [{...line...}],
-                      "modify": {"HealthFlask": {"name": "Bigger Flask"}},
+                      "modify": {"HealthFlask": {"name": "Bigger Flask",
+                                                 "legacy": {"$remove": true}}},
+                      "edit":   {"Rapier": [{"op": "set", "path": "strikeChain[1].power[0]", "value": 40},
+                                            {"op": "unset", "path": "strikeChain[0].fxId"},
+                                            {"op": "append", "path": "strikeChain", "value": {...}},
+                                            {"op": "insert", "path": "strikeChain", "at": 1, "value": {...}},
+                                            {"op": "remove", "path": "strikeChain[2]"},
+                                            {"op": "merge", "path": "affixes", "key": "affix", "value": [...]}]},
                       "remove": ["Junk"]}}
 
-        `add` replaces a line with the same key; `modify` replaces only the
-        listed fields. Sheets and keys that do not exist raise `CdbError`
-        naming the culprit, instead of silently doing nothing."""
+        Order: `remove`, `modify`, `edit`, `add`. `add` replaces a line with
+        the same key; `modify` replaces only the listed fields (a value of
+        `{"$remove": true}` deletes the field instead); `edit` runs path
+        operations (see `Sheet.edit`) so nested lists are changed in place,
+        not replaced. Sheets, keys and paths that do not exist raise `CdbError`
+        naming the culprit. The whole patch is all-or-nothing: on any error
+        the document is left as it was."""
         for sheet_name, operations in patch.items():
             if sheet_name not in self:
                 raise CdbError(f"Patch names unknown sheet {sheet_name!r}")
-            sheet = self[sheet_name]
-            unknown = _set(operations) - {"add", "modify", "remove"}
+            unknown = _set(operations) - {"add", "modify", "edit", "remove"}
             if unknown:
                 raise CdbError(f"Patch for {sheet_name!r} has unknown operations {sorted(unknown)}")
-            for key_value in operations.get("remove", ()):
-                try:
-                    sheet.remove(key_value)
-                except KeyError:
-                    raise CdbError(f"{sheet_name}: cannot remove unknown line {key_value!r}") from None
-            for key_value, changes in operations.get("modify", {}).items():
-                try:
-                    sheet.modify(key_value, changes)
-                except KeyError:
-                    raise CdbError(f"{sheet_name}: cannot modify unknown line {key_value!r}") from None
-            for line in operations.get("add", ()):
-                sheet.add(copy.deepcopy(line), replace=True)
+        backup = {name: copy.deepcopy(self[name].data) for name in patch}
+        cloned = dict(self._cloned)
+        try:
+            for sheet_name, operations in patch.items():
+                self._apply_sheet(self[sheet_name], operations)
+        except Exception:
+            for name, saved in backup.items():
+                data = self[name].data
+                data.clear()
+                data.update(saved)
+            self._cloned = cloned
+            raise
+
+    @staticmethod
+    def _apply_sheet(sheet: Sheet, operations: dict[str, Any]) -> None:
+        name = sheet.name
+        for key_value in operations.get("remove", ()):
+            try:
+                sheet.remove(key_value)
+            except KeyError:
+                raise CdbError(f"{name}: cannot remove unknown line {key_value!r}") from None
+        for key_value, changes in operations.get("modify", {}).items():
+            try:
+                sheet.modify(key_value, copy.deepcopy(changes))
+            except KeyError:
+                raise CdbError(f"{name}: cannot modify unknown line {key_value!r}") from None
+        for key_value, steps in operations.get("edit", {}).items():
+            try:
+                sheet.find(key_value)
+            except KeyError:
+                raise CdbError(f"{name}: cannot edit unknown line {key_value!r}") from None
+            sheet.edit(key_value, steps)
+        for line in operations.get("add", ()):
+            sheet.add(copy.deepcopy(line), replace=True)
 
     def diff(self, modified: "CastleDB") -> dict[str, Any]:
         """The patch that turns this document into `modified` (sheets with
         an id column only; structural column changes are not representable
         and are ignored). Applying it to a copy of `self` reproduces the
-        changed, added and removed lines."""
+        changed, added and removed lines. Fields that disappeared become
+        `{"$remove": true}`; changes inside nested objects and lists of
+        objects (`strikeChain`, `props`...) become path `edit` operations
+        (set/unset/append/insert/remove) instead of replacing the whole
+        field, so patches from different mods touching different strikes
+        compose."""
         patch: dict[str, Any] = {}
         for new_sheet in modified:
             if new_sheet.name not in self or new_sheet.key is None:
@@ -458,23 +949,49 @@ class CastleDB:
             operations: dict[str, Any] = {}
             added = [line for k, line in new.items() if k not in old]
             removed = [k for k in old if k not in new]
-            changed = {}
+            changed: dict[Any, Any] = {}
+            edits: dict[Any, Any] = {}
             for k, line in new.items():
                 if k in old and line != old[k]:
-                    fields = {name: value for name, value in line.items() if old[k].get(name) != value}
-                    for name in old[k]:
-                        if name not in line:
-                            fields[name] = None
-                    changed[k] = fields
+                    fields, steps = _diff_line(old[k], line)
+                    if fields:
+                        changed[k] = fields
+                    if steps:
+                        edits[k] = steps
             if added:
-                operations["add"] = added
+                operations["add"] = copy.deepcopy(added)
             if changed:
                 operations["modify"] = changed
+            if edits:
+                operations["edit"] = edits
             if removed:
                 operations["remove"] = removed
             if operations:
                 patch[new_sheet.name] = operations
         return patch
+
+    # -- custom types -------------------------------------------------------
+
+    def custom_types(self) -> dict[str, CustomType]:
+        """The document's `customTypes`, by name."""
+        found: dict[str, CustomType] = {}
+        for raw in self.data.get("customTypes") or ():
+            if isinstance(raw, dict) and isinstance(raw.get("name"), str):
+                found[raw["name"]] = CustomType(raw["name"], {
+                    case["name"]: [a for a in case.get("args") or () if isinstance(a, dict)]
+                    for case in raw.get("cases") or () if isinstance(case, dict) and isinstance(case.get("name"), str)})
+        return found
+
+    def custom_type(self, name: str) -> CustomType | None:
+        return self.custom_types().get(name)
+
+    def coerce(self, type_str: str, value: Any) -> Any:
+        """`value` converted to what a column of `type_str` stores (enum constructor name -> index, flag
+        names -> mask, tuple -> custom-type list) and checked for enum, flags and custom types;
+        `CdbError` with the precise reason when it is wrong. Other types come back unchanged."""
+        column = {"name": "value", "typeStr": type_str}
+        carrier = Sheet({"name": "<value>", "columns": [column], "lines": []}, self)
+        return carrier._coerce(column, value, None, "value")
 
     # -- validation ---------------------------------------------------------
 
@@ -596,6 +1113,21 @@ class CastleDB:
                 problems.append(Problem("wrong-type", top, label, path,
                                         f"{value!r} is not a valid enum index (0..{len(values) - 1}: {', '.join(values)})"))
             return
+        if code == "9":
+            self._check_custom(sheet, argument, value, label, top, path, problems, cache)
+            return
+        if code == "14":
+            self._check_tilepos(value, label, top, path, problems)
+            return
+        if code == "18":
+            if not (isinstance(value, dict) and all(isinstance(value.get(axis), (int, float)) and not isinstance(value.get(axis), bool)
+                                                    for axis in ("x", "y"))):
+                problems.append(Problem("wrong-type", top, label, path,
+                                        f"{value!r} is {_kind(value)}; column type {type_str} expects an object with numeric x and y"))
+            return
+        if code not in _TYPE_NAMES:
+            _note(f"column type {type_str!r} is not known to heaps.cdb; its values are passed through unchecked")
+            return
         expected = _PRIMITIVE_TYPES.get(code)
         if expected is not None:
             kinds, description = expected
@@ -606,6 +1138,11 @@ class CastleDB:
                 ok = False
             if not ok:
                 problems.append(Problem("wrong-type", top, label, path, f"{value!r} is {_kind(value)}; column type {type_str} expects {description}"))
+                return
+            if code == "10" and argument and value >> len(argument.split(",")):
+                names = argument.split(",")
+                problems.append(Problem("wrong-type", top, label, path,
+                                        f"{value!r} sets flag bits beyond the {len(names)} this column has ({', '.join(names)})"))
                 return
         if code == "6" and value != "" and argument:
             keys = self._ref_keys(argument, cache)
@@ -626,6 +1163,60 @@ class CastleDB:
                     self._check_object(sub, item, label, top, where, problems, cache)
                 else:
                     problems.append(Problem("wrong-type", top, label, where, f"{item!r} is {_kind(item)}; expected an object"))
+
+    def _check_tilepos(self, value: Any, label: Any, top: str, path: str, problems: list[Problem]) -> None:
+        if not isinstance(value, dict):
+            problems.append(Problem("wrong-type", top, label, path, f"{value!r} is {_kind(value)}; a tile position is an object with file, size, x, y"))
+            return
+        for name in _TILEPOS_REQUIRED:
+            if name not in value:
+                problems.append(Problem("wrong-type", top, label, path, f"tile position has no {name!r}"))
+        for name, item in value.items():
+            kind = _TILEPOS_KEYS.get(name)
+            if kind is None:
+                problems.append(Problem("wrong-type", top, label, f"{path}.{name}", f"tile position has no field {name!r}; fields: {_show(_TILEPOS_KEYS)}"))
+            elif isinstance(item, bool) or not isinstance(item, kind):
+                problems.append(Problem("wrong-type", top, label, f"{path}.{name}", f"{item!r} is {_kind(item)}; tile position {name!r} expects {'a string' if kind is str else 'an integer'}"))
+
+    def _check_custom(self, sheet: "Sheet", name: str, value: Any, label: Any, top: str, path: str,
+                      problems: list[Problem], cache: dict[str, set[Any] | None]) -> None:
+        """Check a value of a `9:<name>` column: a constructor name, or `["Name", arg, ...]` whose arguments
+        are checked against that constructor's declared argument types. An undeclared type is passed through."""
+        ctype = self.custom_type(name)
+        if ctype is None:
+            _note(f"custom type {name!r} is not declared in the document's customTypes; its values are passed through unchecked")
+            return
+
+        def bad(message: str, where: str = path) -> None:
+            problems.append(Problem("wrong-type", top, label, where, message))
+
+        constructors = f"constructors: {_show(ctype.signature(case) for case in ctype.cases)}"
+        if isinstance(value, str):
+            case, given = value, []
+        elif isinstance(value, (list, tuple)) and value and isinstance(value[0], str):
+            case, given = value[0], list(value[1:])
+        elif isinstance(value, (list, tuple)) and value and isinstance(value[0], int) and not isinstance(value[0], bool) \
+                and 0 <= value[0] < len(ctype.cases):
+            case, given = list(ctype.cases)[value[0]], list(value[1:])      # older files store the constructor index
+        else:
+            bad(f"{value!r} is {_kind(value)}; custom type {name!r} expects a constructor name or [name, args...]; {constructors}")
+            return
+        if case not in ctype.cases:
+            bad(f"{case!r} is not a constructor of custom type {name!r}{_near(case, ctype.cases)}; {constructors}")
+            return
+        specs = ctype.cases[case]
+        if len(given) > len(specs):
+            bad(f"constructor {ctype.signature(case)} takes {len(specs)} argument(s) but {len(given)} were given")
+            return
+        for position, spec in enumerate(specs):
+            here = f"{path}[{position + 1}]"
+            argument = given[position] if position < len(given) else None
+            if argument is None:
+                if not spec.get("opt"):
+                    bad(f"constructor {ctype.signature(case)} needs argument {position + 1} {spec.get('name')!r} "
+                        f"(type {spec.get('typeStr')}); got {'nothing' if position >= len(given) else 'null'}", here)
+                continue
+            self._check_value(sheet, spec, argument, label, top, here, problems, cache)
 
     def __repr__(self) -> str:
         return f"<CastleDB sheets={len(self.data['sheets'])}>"
@@ -659,18 +1250,63 @@ def _fingerprints(db: CastleDB) -> dict[str, dict[Any, str]]:
     return prints
 
 
-def _changed_lines(before: dict[str, dict[Any, str]], after: dict[str, dict[Any, str]]) -> tuple[set, set]:
-    """(changed-or-added (sheet, key) pairs, removed pairs)."""
-    changed: set[tuple[str, Any]] = _set()
+def _changed_paths(old: Any, new: Any, prefix: tuple = ()) -> set[tuple]:
+    """Paths (tuples of field names and list indexes) of the leaves that differ between two JSON values.
+    A list that grew or shrank reports its extra indexes, so appending does not touch the others."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        found: set[tuple] = _set()
+        for name in old.keys() | new.keys():
+            if name not in old or name not in new:
+                found.add(prefix + (name,))
+            else:
+                found |= _changed_paths(old[name], new[name], prefix + (name,))
+        return found
+    if isinstance(old, list) and isinstance(new, list):
+        found = _set()
+        for index in range(max(len(old), len(new))):
+            if index >= len(old) or index >= len(new):
+                found.add(prefix + (index,))
+            else:
+                found |= _changed_paths(old[index], new[index], prefix + (index,))
+        return found
+    return _set() if old == new and type(old) is type(new) else {prefix}
+
+
+def _format_path(path: tuple) -> str:
+    """`("strikeChain", 0, "power")` -> `strikeChain[0].power`."""
+    text = ""
+    for part in path:
+        text += f"[{part}]" if isinstance(part, int) else (f".{part}" if text else str(part))
+    return text
+
+
+def _changed_lines(before: dict[str, dict[Any, str]], after: dict[str, dict[Any, str]]) -> tuple[dict, set]:
+    """({(sheet, key): changed paths} for changed-or-added lines - a whole new line is the empty path,
+    which overlaps everything - and the removed (sheet, key) pairs)."""
+    changed: dict[tuple[str, Any], set[tuple]] = {}
     removed: set[tuple[str, Any]] = _set()
     for name, lines in after.items():
         old = before.get(name, {})
-        changed.update((name, key) for key, text in lines.items() if old.get(key) != text)
+        for key, text in lines.items():
+            if key not in old:
+                changed[(name, key)] = {()}
+            elif old[key] != text:
+                changed[(name, key)] = _changed_paths(json.loads(old[key]), json.loads(text)) or {()}
         removed.update((name, key) for key in old if key not in lines)
     for name, old in before.items():
         if name not in after:
             removed.update((name, key) for key in old)
     return changed, removed
+
+
+def _overlap(earlier: Any, later: Any) -> tuple | None:
+    """The path of a write in `later` that collides with one in `earlier` (equal, or one contains the other)."""
+    for path in later:
+        for other in earlier:
+            size = min(len(path), len(other))
+            if path[:size] == other[:size]:
+                return path
+    return None
 
 
 def apply_patches(path: str, data: bytes) -> bytes:
@@ -694,6 +1330,7 @@ def apply_patches(path: str, data: bytes) -> bytes:
         baseline, prints = None, None
     touched: dict[tuple[str, Any], str] = {}
     removed_by: dict[tuple[str, Any], str] = {}
+    written: dict[tuple[str, Any], list[tuple[str, set[tuple]]]] = {}   # line -> [(mod, paths it wrote)]
     warned: set[tuple] = _set()
     for _, _, patch, registration in tuple(entries):
         owner = getattr(getattr(registration, "owner", None), "id", "<unowned>")
@@ -715,15 +1352,19 @@ def apply_patches(path: str, data: bytes) -> bytes:
             changed, removed = _changed_lines(prints, after)
             prints = after
             for ident in sorted(changed, key=repr):
-                earlier = touched.get(ident)
-                if earlier is not None and earlier != owner and (ident, earlier, owner) not in warned:
-                    warned.add((ident, earlier, owner))
-                    _log.warning("CastleDB %s: mods %s and %s both change %s line %r; the later patch (%s) "
-                                 "applies on top of the earlier one", path, earlier, owner, ident[0], ident[1], owner)
+                for earlier, earlier_paths in written.get(ident, ()):
+                    where = _overlap(earlier_paths, changed[ident]) if earlier != owner else None
+                    if where is not None and (ident, earlier, owner) not in warned:
+                        warned.add((ident, earlier, owner))
+                        _log.warning("CastleDB %s: mods %s and %s both change %s line %r%s; the later patch (%s) "
+                                     "applies on top of the earlier one", path, earlier, owner, ident[0], ident[1],
+                                     f" at {_format_path(where)}" if where else "", owner)
+                written.setdefault(ident, []).append((owner, changed[ident]))
                 touched[ident] = owner
             for ident in removed:
                 removed_by[ident] = owner
                 touched.pop(ident, None)
+                written.pop(ident, None)
         except Exception:
             _log.exception("CastleDB overlap check failed on %s", path)
             prints = None
@@ -816,22 +1457,62 @@ def clone(sheet: str, source_key: Any, new_key: Any, changes: dict[str, Any] | N
     return register(lambda db: db[sheet].clone(source_key, new_key, changes, **fields), target=target)
 
 
-def set(sheet: str, key_value: Any, path: str, value: Any, *, target: str = DEFAULT_TARGET):
+def set(sheet: str, key_value: Any, path: str, value: Any, *, target: str = DEFAULT_TARGET, priority: int = 0):
     """Patch: set one value inside a line by path (see `Sheet.set`), e.g.
     `cdb.set("weapon", "RapierBase", "strikeChain[2].power[0]", 40)`. The rest
     of the line, including the other strikes, is left alone."""
     value = copy.deepcopy(value)
-    return register(lambda db: db[sheet].set(key_value, path, copy.deepcopy(value)), target=target)
+    return register(lambda db: db[sheet].set(key_value, path, copy.deepcopy(value)), target=target, priority=priority)
 
 
-def remove(sheet: str, key_value: Any, *, target: str = DEFAULT_TARGET):
+def unset(sheet: str, key_value: Any, path: str, *, missing_ok: bool = False, target: str = DEFAULT_TARGET,
+          priority: int = 0):
+    """Patch: delete one field inside a line by path (see `Sheet.remove_field`), so the game's
+    default applies: `cdb.unset("weapon", "RapierBase", "strikeChain[1].fxId")`."""
+    return register(lambda db: db[sheet].remove_field(key_value, path, missing_ok=missing_ok), target=target, priority=priority)
+
+
+def append(sheet: str, key_value: Any, path: str, value: Any, *, target: str = DEFAULT_TARGET, priority: int = 0):
+    """Patch: add an item at the end of a nested list (see `Sheet.append`), e.g. a strike:
+    `cdb.append("weapon", "RapierBase", "strikeChain", {...})`."""
+    value = copy.deepcopy(value)
+    return register(lambda db: db[sheet].append(key_value, path, copy.deepcopy(value)), target=target, priority=priority)
+
+
+def insert(sheet: str, key_value: Any, path: str, index: int, value: Any, *, target: str = DEFAULT_TARGET,
+           priority: int = 0):
+    """Patch: insert an item before position `index` of a nested list (see `Sheet.insert`)."""
+    value = copy.deepcopy(value)
+    return register(lambda db: db[sheet].insert(key_value, path, index, copy.deepcopy(value)), target=target, priority=priority)
+
+
+def remove_at(sheet: str, key_value: Any, path: str, *, target: str = DEFAULT_TARGET, priority: int = 0):
+    """Patch: remove the nested list item `path` ends in: `"strikeChain[1]"`, `"affixes[affix=X]"`."""
+    return register(lambda db: db[sheet].remove_at(key_value, path), target=target, priority=priority)
+
+
+def merge_list(sheet: str, key_value: Any, path: str, items: list[dict[str, Any]], *, key: str | None = None,
+               target: str = DEFAULT_TARGET, priority: int = 0):
+    """Patch: keyed merge into a nested list (see `Sheet.merge_list`)."""
+    items = copy.deepcopy(items)
+    return register(lambda db: db[sheet].merge_list(key_value, path, copy.deepcopy(items), key=key), target=target, priority=priority)
+
+
+def edit(sheet: str, key_value: Any, operations: list[dict[str, Any]], *, target: str = DEFAULT_TARGET,
+         priority: int = 0):
+    """Patch: run a list of path operations on one line (see `Sheet.edit`) as one all-or-nothing step."""
+    operations = copy.deepcopy(operations)
+    return register(lambda db: db[sheet].edit(key_value, copy.deepcopy(operations)), target=target, priority=priority)
+
+
+def remove(sheet: str, key_value: Any, *, target: str = DEFAULT_TARGET, priority: int = 0):
     """Patch: delete a line."""
-    return register(lambda db: db[sheet].remove(key_value), target=target)
+    return register(lambda db: db[sheet].remove(key_value), target=target, priority=priority)
 
 
-def apply_file(path: str | Path, *, target: str = DEFAULT_TARGET):
+def apply_file(path: str | Path, *, target: str = DEFAULT_TARGET, priority: int = 0):
     """Patch: apply a JSON patch document (see `CastleDB.apply`) read from
     disk when the game loads the data, so editing the file and reloading
     the mod picks up changes."""
     document = Path(path)
-    return register(lambda db: db.apply(json.loads(document.read_text(encoding="utf-8"))), target=target)
+    return register(lambda db: db.apply(json.loads(document.read_text(encoding="utf-8"))), target=target, priority=priority)
