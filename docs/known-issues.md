@@ -125,3 +125,7 @@ the time and thread, the policy, the loaded mods, the Python traceback and the H
 stack. See [Global configuration](./configuration.md#the-hlmod-table) for the settings.
 Windows and macOS builds share the code but the watchdog and `exit` paths have
 only been exercised on Linux.
+
+## The profiler is Linux-tested only
+
+`hlmod.profile_start`/`profile_end` (see [The sampling profiler](./profiler.md)) are regression-tested on Linux only. The Windows path (thread suspension instead of a signal) and the macOS path share the session logic but have not been run. Calling `profile_start` while a session runs, or `profile_end` with none running, raises `RuntimeError`. A session is stopped (and written) when the game exits, but an abnormal exit loses it.
