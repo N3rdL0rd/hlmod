@@ -54,6 +54,8 @@ FR: dict[str, str] = {
     "CONSOLE_ERR_TOO_MANY": "trop d'arguments (attendus : {takes}, reçus : {got} ; en trop : {extra})",
     "DCMOD_SETTING_INGAME_LOGS": "Journaux en jeu",
     "DCMOD_SETTING_INGAME_LOGS_DOC": "Affiche les journaux de dcmod et des autres mods dans la console de debug du jeu.",
+    "DCMOD_SETTING_LOG_COLOR": "Couleur des journaux",
+    "DCMOD_SETTING_LOG_COLOR_DOC": "Couleur par défaut des messages de debug des mods.",
     "DCMOD_SETTING_CUSTOM_BUILD_TEXT": "Texte de version personnalisé",
     "DCMOD_SETTING_CUSTOM_BUILD_TEXT_DOC": "Ajoute `globals.BUILD_TEXT` à la version affichée dans le menu principal.",
     "DCMOD_SETTING_REMOVE_NEWS": "Retirer les actualités",

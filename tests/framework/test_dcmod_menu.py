@@ -193,6 +193,202 @@ class LocalisedMenuTest(unittest.TestCase):
         self.assertEqual(self.build(menu._pages[0].build), [("toggle", "Remove news", "Remove the news.")])
 
 
+class FakeArray:
+    def __init__(self, items=()):
+        self.items = list(items)
+
+    def copy(self):
+        return FakeArray(self.items)
+
+    def resize(self, length):
+        del self.items[length:]
+
+    def pushDyn(self, value):
+        self.items.append(value)
+
+
+class WidgetOptions:
+    """Records the exact arguments the game's own widget builders receive."""
+
+    def __init__(self):
+        self.calls = []
+        self.scrollerFlow = "flow"
+        self.widgets = FakeArray(["old widget"])
+
+    def addSliderWidget(self, *args):
+        self.calls.append(("slider",) + args)
+
+    def addListWidget(self, *args):
+        self.calls.append(("list",) + args)
+
+    def addHSVColorWidget(self, *args):
+        self.calls.append(("color",) + args)
+
+
+class WidgetRowsTest(unittest.TestCase):
+    def setUp(self):
+        menu._pages.clear()
+        menu._loose.clear()
+        menu._loose_page.clear()
+        FakeRegistration.current = FakeMod("demo")
+        modules, self.game = dcmod_fakes.fake_game_modules("en")
+        patcher = mock.patch.dict(sys.modules, modules)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.options = WidgetOptions()
+        self.page = menu.PageBuilder(self.options, None)
+
+    def test_integer_slider_arguments_and_callback(self):
+        stored = []
+        self.page.slider("Volume", lambda: 40, stored.append, 0, 100, step=5)
+        (kind, label, callback, current, step, flow, percent, raw, low, high, button, padding), = self.options.calls
+        self.assertEqual((kind, label, current, step, flow, percent, raw, low, high, button, padding),
+                         ("slider", "Volume", 40.0, 5.0, "flow", False, True, 0.0, 100.0, "sliderButton", 0))
+        self.assertTrue(all(type(v) is float for v in (current, step, low, high)))
+        callback(35.0)
+        callback(130.0)       # out of range: clamped
+        callback(-3.0)
+        self.assertEqual(stored, [35, 100, 0])
+        self.assertTrue(all(type(v) is int for v in stored))
+
+    def test_float_slider_defaults_and_float_noise(self):
+        stored = []
+        self.page.slider("Speed", lambda: 7, stored.append, 0.5, 3.0, percent=True)
+        call = self.options.calls[0]
+        self.assertEqual(call[3:5], (3.0, 0.125))    # current clamped into range; step = range / 20
+        self.assertEqual((call[6], call[7]), (True, False))   # percent replaces the raw value
+        call[2](0.30000000000000004)
+        self.assertEqual(stored, [0.5])               # below minimum: clamped
+        call[2](0.1 + 0.2 + 1)
+        self.assertEqual(stored[-1], 1.3)
+
+    def test_slider_get_and_set_are_guarded_and_range_checked(self):
+        def broken(*args):
+            raise RuntimeError("boom")
+
+        with self.assertLogs("dcmod.menu", "ERROR"):
+            self.page.slider("Bad", broken, broken, 1, 4)
+            self.options.calls[0][2](2.0)
+        self.assertEqual(self.options.calls[0][3], 1.0)   # unreadable value falls back to the minimum
+        for args in ((1, 1), (2, 1)):
+            with self.assertRaises(ValueError):
+                self.page.slider("x", lambda: 1, print, *args)
+        with self.assertRaises(ValueError):
+            self.page.slider("x", lambda: 1, print, 0, 1, step=0)
+
+    def test_slider_description_is_a_line_below(self):
+        lines = []
+
+        class Line:
+            def set_maxWidth(self, width):
+                pass
+
+        flow = types.SimpleNamespace(getProperties=lambda line: types.SimpleNamespace())
+        self.options.scrollerFlow = flow
+        self.options.mainFlow = types.SimpleNamespace(maxWidth=100)
+        self.options.get_pixelScale = lambda: 1.0
+        stubs = types.ModuleType("stubs")
+        stubs.Assets = types.SimpleNamespace(makeText=lambda text, color, wrap, parent: lines.append(text) or Line())
+        with mock.patch.dict(sys.modules, {"stubs": stubs}):
+            menu.PageBuilder(self.options, None).slider("S", lambda: 1, print, 0, 2, description="About it")
+        self.assertEqual(lines, ["About it"])
+
+    def test_choice_builds_a_haxe_array_of_labels_and_maps_the_index_back(self):
+        stored = []
+        self.page.choice("Mode", {"e": "Easy", "h": "Hard", "x": "Extreme"}, lambda: "h", stored.append,
+                         description="Pick one")
+        (kind, label, description, callback, index, count, texts, offset, flow), = self.options.calls
+        self.assertEqual((kind, label, description, index, count, offset, flow),
+                         ("list", "Mode", "Pick one", 1, 3, 5, "flow"))
+        self.assertEqual(texts.items, ["Easy", "Hard", "Extreme"])
+        self.assertEqual(self.options.widgets.items, ["old widget"])   # the source array is untouched
+        callback(2)
+        callback(7)           # an index the game never sends is ignored
+        self.assertEqual(stored, ["x"])
+
+    def test_choice_plain_values_pairs_and_unknown_current(self):
+        self.page.choice("Number", [1, 2, 3], lambda: 99, print)
+        self.page.choice("Pairs", [("a", "Alpha"), ("b", "Beta")], lambda: "b", print)
+        first, second = self.options.calls
+        self.assertEqual((first[4], first[6].items), (0, ["1", "2", "3"]))
+        self.assertEqual((second[4], second[6].items), (1, ["Alpha", "Beta"]))
+        with self.assertRaises(ValueError):
+            self.page.choice("Empty", [], lambda: 1, print)
+
+    def test_color_row_without_and_with_an_enable_switch(self):
+        stored, enabled = [], []
+        self.page.color("Tint", lambda: 0x123456, stored.append)
+        kind, label, description, on_val, shown, callback, current, flow = self.options.calls[0]
+        self.assertEqual((kind, label, description, shown, current, flow),
+                         ("color", "Tint", None, True, 0x123456, "flow"))
+        self.assertIs(on_val(), True)          # always on: nothing to flip
+        callback(0xFF8000)
+        self.assertEqual(stored, [0xFF8000])
+        self.page.color("Glow", lambda: 0xFFFFFF, print, enabled=(lambda: False, enabled.append))
+        on_val, shown = self.options.calls[1][3:5]
+        self.assertIs(shown, False)
+        self.assertIs(on_val(), True)
+        self.assertIs(on_val(), False)
+        self.assertEqual(enabled, [True, False])
+
+    def test_settings_page_picks_the_widget_per_setting(self):
+        class Shown:
+            flag = Setting(True, "Flag doc.")
+            volume = Setting(3, "Volume doc.")
+            volume.minimum, volume.maximum, volume.step = 0, 10, 1
+            gain = Setting(0.5, "Gain doc.")
+            gain.minimum, gain.maximum = 0.0, 1.0
+            mode = Setting("b", "Mode doc.")
+            mode.choices = ["a", "b"]
+            tint = Setting(0xFFFFFF, "Tint doc.")
+            tint.color = True
+            unbounded = Setting(7, "No range, so no widget.")
+            text = Setting("hello", "Free text, so no widget.")
+
+            def __init__(self):
+                self.flag, self.volume, self.gain, self.mode, self.tint = True, 4, 0.25, "a", 0x00FF00
+
+        shown = Shown()
+        menu.settings_page("Demo", shown)
+        FakeRegistration.current = None
+
+        class Toggles(WidgetOptions):
+            def addToggleWidget(self, *args):
+                self.calls.append(("toggle",) + args)
+
+            def addSeparator(self, *args):
+                pass
+
+        options = Toggles()
+        lines = []
+        patcher = mock.patch.object(menu.PageBuilder, "_text_line", lambda self, text: lines.append(text))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        menu._pages[0].build(menu.PageBuilder(options, None))
+        self.assertEqual([call[0] for call in options.calls], ["toggle", "slider", "slider", "list", "color"])
+        toggle, volume, gain, mode, tint = options.calls
+        self.assertEqual(volume[3:5] + volume[8:10], (4.0, 1.0, 0.0, 10.0))
+        volume[2](6.0)
+        self.assertEqual((shown.volume, type(shown.volume)), (6, int))      # an int setting stays an int
+        gain[2](0.75)
+        self.assertEqual(shown.gain, 0.75)
+        self.assertEqual((mode[4], mode[6].items), (0, ["a", "b"]))
+        mode[3](1)
+        self.assertEqual(shown.mode, "b")
+        self.assertEqual(lines, ["Volume doc.", "Gain doc."])    # sliders have no subtitle: doc goes below
+        self.assertEqual(tint[6], 0x00FF00)
+        tint[5](0x102030)
+        self.assertEqual(shown.tint, 0x102030)
+
+    def test_loose_rows_for_the_new_widgets_share_the_mod_page(self):
+        menu.slider("S", lambda: 1, print, 0, 2)
+        menu.choice("C", [1, 2], lambda: 1, print)
+        menu.color("K", lambda: 0, print)
+        self.assertEqual([p.title for p in menu._pages], ["Demo"])
+        menu._pages[0].build(self.page)
+        self.assertEqual([call[0] for call in self.options.calls], ["slider", "list", "color"])
+
+
 class MenuTest(unittest.TestCase):
     def setUp(self):
         menu._pages.clear()
