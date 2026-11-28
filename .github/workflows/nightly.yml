@@ -391,3 +391,28 @@ jobs:
       with:
           name: hlmod-hl-nightly-python${{ matrix.python }}-${{ runner.os }}-${{ matrix.compiler }}-${{ matrix.build_type }}
           path: hlmod-hl/build/bin/
+
+  sanitize:
+    # Non-blocking: ASAN/UBSAN run of the native fixture suites (tests/sanitize/README.md).
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        submodules: 'recursive'
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.13'
+    - name: Install Linux dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          libpng-dev libturbojpeg-dev libvorbis-dev libopenal-dev \
+          libsdl2-dev libglu1-mesa-dev libmbedtls-dev libuv1-dev \
+          libsqlite3-dev ninja-build patchelf libasan8 libubsan1
+    - uses: krdlab/setup-haxe@v2
+      with:
+        haxe-version: 4.3.7
+    - run: haxelib install hashlink 1.15.0
+    - name: Build sanitized hl and run the native suites
+      run: python3 tests/sanitize/run.py

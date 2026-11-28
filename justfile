@@ -43,6 +43,14 @@ dev bytecode="PatchMe.hl":
 # Isolated custom Haxe fixtures; never loads mods from the working directory.
 test: test-framework test-bridge test-value test-events test-harmony test-devloop test-sdk test-repl test-interfaces test-heaps test-patches test-uncaught test-profiler
 
+# Linux only: ASAN+UBSAN build of hl (hlmod-hl/build-asan) and every native suite under it; see docs/building.md
+test-sanitize *args:
+    python3 tests/sanitize/run.py {{args}}
+
+# Linux only: stock hl under valgrind memcheck
+test-valgrind *args:
+    python3 tests/sanitize/valgrind.py {{args}}
+
 test-bridge:
     python3 tests/bridge/run.py
 

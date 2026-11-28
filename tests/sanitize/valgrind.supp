@@ -1,0 +1,107 @@
+# Valgrind/memcheck suppressions for the stock (JIT, -O2) hl; see tests/sanitize/README.md.
+# Every entry is HashLink-internal (upstream): its GC scans stacks and recycled memory conservatively and
+# therefore reads uninitialised words by design. No hlmod_*.c / profile.c / native_hook.c function is listed.
+
+# HL GC conservatively scans thread stacks, which contain uninitialised slots
+{
+   hl-internal-gc_mark_stack-Cond
+   Memcheck:Cond
+   fun:gc_mark_stack
+}
+# HL GC conservatively scans thread stacks, which contain uninitialised slots
+{
+   hl-internal-gc_mark_stack-Value8
+   Memcheck:Value8
+   fun:gc_mark_stack
+}
+# HL GC root/stack marking reads uninitialised stack words conservatively
+{
+   hl-internal-gc_mark-Cond
+   Memcheck:Cond
+   fun:gc_mark
+}
+# HL GC root/stack marking reads uninitialised stack words conservatively
+{
+   hl-internal-gc_mark-Value8
+   Memcheck:Value8
+   fun:gc_mark
+}
+# HL GC mark threads follow conservatively found pointers (may point into uninitialised blocks)
+{
+   hl-internal-gc_flush_mark-Cond
+   Memcheck:Cond
+   fun:gc_flush_mark
+}
+# HL GC mark threads follow conservatively found pointers (may point into uninitialised blocks)
+{
+   hl-internal-gc_flush_mark-Value8
+   Memcheck:Value8
+   fun:gc_flush_mark
+}
+# HL GC classifies conservatively found words
+{
+   hl-internal-gc_allocator_get_block_interior-Cond
+   Memcheck:Cond
+   fun:gc_allocator_get_block_interior
+}
+# HL GC classifies conservatively found words
+{
+   hl-internal-gc_allocator_get_block_interior-Value8
+   Memcheck:Value8
+   fun:gc_allocator_get_block_interior
+}
+# HL walks raw stack words looking for return addresses
+{
+   hl-internal-hl_module_capture_stack_range-Cond
+   Memcheck:Cond
+   fun:hl_module_capture_stack_range
+}
+# HL walks raw stack words looking for return addresses
+{
+   hl-internal-hl_module_capture_stack_range-Value8
+   Memcheck:Value8
+   fun:hl_module_capture_stack_range
+}
+# HL GC checks whether a freed page is all zero by reading it
+{
+   hl-internal-is_zero-Cond
+   Memcheck:Cond
+   fun:is_zero
+}
+# HL GC checks whether a freed page is all zero by reading it
+{
+   hl-internal-is_zero-Value8
+   Memcheck:Value8
+   fun:is_zero
+}
+# HL fixed-size allocator reads free-list links in recycled memory
+{
+   hl-internal-flush_free_list-Cond
+   Memcheck:Cond
+   fun:flush_free_list
+}
+# HL fixed-size allocator reads free-list links in recycled memory
+{
+   hl-internal-flush_free_list-Value8
+   Memcheck:Value8
+   fun:flush_free_list
+}
+# HL GC mark bit set on a conservatively found address
+{
+   hl-internal-atomic_bit_set-Cond
+   Memcheck:Cond
+   fun:atomic_bit_set
+}
+# HL GC mark bit set on a conservatively found address
+{
+   hl-internal-atomic_bit_set-Value8
+   Memcheck:Value8
+   fun:atomic_bit_set
+}
+# HL GC checks whether a freed page is all zero with bcmp()
+{
+   hl-internal-is_zero-bcmp
+   Memcheck:Cond
+   fun:bcmp
+   fun:is_zero
+}
