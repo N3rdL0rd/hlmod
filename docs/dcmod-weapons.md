@@ -164,6 +164,21 @@ What a custom weapon usually needs:
 | Effects | `fxId` names an effect in the game's atlases (`NunchukPanAtk/NunchukPanAtkA`). Reuse a game effect. |
 | Attack animation | `animId` names an animation in the hero's sprite library. Reuse an existing id. |
 
+Custom weapon art, step by step (offline, game not needed):
+
+* **Item icon.** `icon=` points at an ordinary PNG tile grid, *not* a `.atlas`.
+  Draw a 24 x 24 tile (or copy `cardIcons.png`'s grid out of the pak with
+  `python3 tools/res.py pak unpack <game>/res.pak out 'cardIcons.png'`), save it as
+  `assets/mymod_icons.png` and use `icon=("mymod_icons.png", 0, 0)`.
+* **Sprites and effects** are different: they are `atlas/<name>.atlas` + sheet PNGs.
+  To re-skin one, `res.py atlas unpack "<game>/res.pak:atlas/<name>.atlas" frames/`,
+  edit the untrimmed `frames/<tile>-<index>.png`, then `res.py atlas pack frames/
+  assets/atlas/<name>.atlas` and ship `assets/` with `assets.add_dir`. Keep every
+  frame's name and index (the game looks tiles up by them). The packed files
+  follow the shipped format, but a replaced atlas has not been tried in-game.
+* **Mob palettes** (`<name>_<variant>_s.png`) round-trip with `res.py colorswap`;
+  see [Resource tooling](./heaps.md#resource-tooling).
+
 ### Limits
 
 Not attempted: building new animation libraries or effect atlases from

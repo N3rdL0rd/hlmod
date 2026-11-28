@@ -307,6 +307,123 @@ mod.write("mod.pak")
 `tools/res.py pak list|unpack|pack|merge|verify` wraps the same code for use
 without a game running.
 
+### Size limits and memory
+
+Dead Cells' own reader (`hxd.fmt.pak.Reader`, read out of `hlboot.dat`)
+takes the header size, data size, every entry size and every data offset as
+*signed int32*, adds `headerSize + offset` in a Haxe `Int` and seeks with it.
+It ignores the kind-byte flag that DCCM and `heaps.pak` use for 64-bit offsets
+(an entry carrying it makes its reader lose sync). So what a pak the **game**
+can load may contain is fixed by the format, not by this library:
+
+| Field | Limit |
+|---|---|
+| Entry size | 2^31 - 1 bytes |
+| Total data size | 2^31 - 1 bytes |
+| Entry start (`headerSize + offset`) | 2^31 - 1 |
+
+The shipped `res.pak` (2,081,595,338 bytes) has about 62 MiB of headroom left
+under that ceiling, so never merge mods into it: keep mod content in separate
+paks (`loadModPak`), each under the limit. `PakFile.write()` is strict by
+default and raises `PakError` naming the rule it would break; nothing is
+truncated, wrapped or silently saturated. `PakFile.write(wide=True)` (CLI:
+`pak pack|merge --wide`) writes 64-bit offsets for entries starting beyond
+2^31 - 1 so tools can build and read archives past 2 GiB (a single entry
+is still capped at 2^31 - 1 bytes, and the int32 *data size* header field,
+which neither the game nor the reader uses, then holds the total modulo
+2^32). The reader accepts both widths and reports a negative int32 offset or
+size as corruption instead of reinterpreting it.
+
+Memory: the reader is a zero-copy `mmap`. `write()` serialises the header
+(about 35 bytes per entry, ~250 KB for `res.pak`), then streams each entry
+in 1 MiB chunks, so Python heap use is the header plus one chunk no matter
+how big the archive is (`tests/framework/test_pak_large.py` asserts under
+16 MiB traced heap for a 2.5 GB synthetic pack and merge, on sparse files). Entries added with `add_file()` /
+`from_dir()` stay on disk until written; entries from an opened pak are
+mapped slices and keep their stored checksum when merged. The pages of a
+mapped source count towards the process's resident size while they are
+copied (`pak merge` of the 2 GB `res.pak` peaks at about 2 GB RSS) but are
+clean file cache the kernel can drop, not heap.
+
+## Resource tooling
+
+Pure-Python, game-free helpers for the files you edit when you make art or
+palette mods. Each is a library module in `mods/heaps` and a `tools/res.py`
+command group; sources can be `res.pak:inner/path` anywhere a file is
+expected.
+
+### PNG: `heaps.png`
+
+A standard-library (zlib + struct) PNG codec: `decode` reads greyscale,
+grey+alpha, RGB, RGBA and indexed PNGs (any depth, `tRNS` for indexed) into an
+RGBA8 `Image`, `encode` writes RGBA8. Interlaced files are refused. Pillow is
+never required; `decode(pillow=True)` / `--pillow` uses an already-installed
+Pillow (faster on 2048 x 2048 sheets, and the only route for interlaced PNGs).
+The tests exercise the standard-library path only.
+
+### Atlases: `heaps.atlas`
+
+Dead Cells does not use libGDX/Heaps *text* atlases. Each `atlas/<name>.atlas`
+is a small binary index (`BATL`) beside its PNG sheet(s):
+
+```
+BATL | sheet: name, tiles..., "" | ... | ""          string = length byte + UTF-8 (255 = u16 length)
+tile = name, u16 index, u16 x y w h (trimmed rect in the sheet),
+       u16 dx dy (its place in the frame), u16 frame_w frame_h
+```
+
+Animations are tiles that share a `name` and differ by `index`. The module
+parses and writes it (`Atlas.loads/dumps`, byte-exact on all 292 shipped
+atlases and their ~600,000 tiles), and has a JSON form for hand editing:
+
+```
+python3 tools/res.py atlas info    "$GAME/res.pak:atlas/Rat.atlas"
+python3 tools/res.py atlas unpack  "$GAME/res.pak:atlas/Rat.atlas" frames/        # frames/atk-0.png ...
+python3 tools/res.py atlas pack    frames/ out/Rat.atlas                           # out/Rat.atlas + out/Rat.png
+python3 tools/res.py atlas to-json Rat.atlas -o Rat.json   # and from-json
+```
+
+`unpack` writes every tile as an *untrimmed* frame (`<name>-<index>.png`,
+full `frame_w` x `frame_h`, the trimmed pixels at `(dx, dy)`; a name with `/`
+becomes folders; the three duplicate `(name, index)` pairs in the game's own
+data get `-<index>+1`). `pack` reverses it: each frame is trimmed to its
+non-transparent pixels (that becomes the tile rectangle and `dx, dy`),
+shelf-packed on 2^n sheets of at most `--max-size` (default 2048, `--padding 1`)
+and split over `<name>0.png`, `<name>1.png` ... when needed. A fully
+transparent frame becomes a 0 x 0 tile. Round trip: unpack then pack composes to
+frames that are pixel-identical, apart from the colour of fully transparent
+pixels (tests: synthetic data, and `Rat`/`Imp` from the real `res.pak`). Two
+limits: pixels of a tile that overflow its frame (23 tiles of 596,507 in the
+game's data) are clipped by `unpack`, and nothing here has been loaded by the
+game, only checked against the shipped files.
+
+### Colour swaps: `heaps.colorswap`
+
+Mob variants (`default`, `bossRushHard`, ...) share one sprite sheet. Its
+pixels store *indices*; a small `atlas/<name>_<variant>_s.png` (1-256 columns,
+1-256 rows, 285 in the game) holds the real colours. A sheet pixel `(R, G)`
+selects column `floor(R * width / 255)`, row `floor(G * height / 255)`;
+transparent pixels are untouched. The game's sheets store cell centres,
+`round((cell + 0.5) / size * 255)` (ties down), blue 0, alpha 255. DCCM's
+`ColorswapHelper` uses `* 256`; both address the same cells.
+
+```
+python3 tools/res.py colorswap decode "$GAME/res.pak:atlas/Imp_default_s.png" -o Imp.json
+python3 tools/res.py colorswap encode Imp.json -o Imp_default_s.png
+python3 tools/res.py colorswap sheet-decode behemoth_default_s.png behemoth0.png -o real/      # index sheet -> real colours
+python3 tools/res.py colorswap sheet-encode real/behemoth0.png -o indexed/ [--palette p.png]  # + generated palette.png
+python3 tools/res.py colorswap cdb "$GAME/res.pak:data.cdb" -o swaps.json              # mob.colorSwaps as #rrggbb
+```
+
+The palette JSON is `{"width", "height", "rows": [["#rrggbbaa", ...]]}`.
+Encoding writes the same pixels back, and the same *bytes* as the game's file
+for 280 of its 285 palettes: the other five differ in a few deflate bytes
+(another deflate encoder wrote them); the game does not care.
+`mob.colorSwaps` rows in `data.cdb` (`source`, `target`, `tolerance`) are a
+different, runtime mechanism (five mobs use it); `colorswap cdb` dumps them
+and `heaps.colorswap.apply_swaps_to_cdb` sets them, or use a
+[CDB patch](#castledb-heapscdb).
+
 ## Frame events
 
 `heaps.events.frame` fires once per engine frame (from `hxd.Timer.update`, or
