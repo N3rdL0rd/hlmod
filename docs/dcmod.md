@@ -58,7 +58,8 @@ returns a [`Store`](./storage-and-scheduling.md) for the current slot;
 
 [`heaps.cdb`](./heaps.md) pointed at `data.cdb`: `add`, `modify`, `remove`,
 `clone`, `patch`, `apply_file`, plus `clone_weapon(source, new_id, item={...},
-weapon={...})` to copy an existing weapon's rows. Register patches in
+weapon={...}, linked="clone")` to copy an existing weapon's rows (and, by default, those of
+its off-hand half or evolved form, re-linked: see [`clone_weapon`](./dcmod-data.md#clone_weapon)). Register patches in
 `initialize()`; they apply as the game reads the file.
 
 ## Text (`dcmod.lang`)

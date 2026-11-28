@@ -216,7 +216,9 @@ def define(new_id: str, base: str | type, *, name: str | None = None, descriptio
            item: Mapping[str, Any] | None = None, weapon: Mapping[str, Any] | None = None,
            data_from: str | None = None, unlocked: bool = True, drops: bool | None = None,
            blueprint_from: Iterable[str] | Mapping[str, str] = (), blueprint_rarity: str = "Common",
-           ) -> Registration:
+           linked: str | Mapping[str, str | None] = "clone",
+           partner_texts: Mapping[str, Mapping[str, str]] | None = None,
+           partner_base: Mapping[str, str | type] | None = None) -> Registration:
     """Define a new weapon `new_id` as a variant of `base`, in one call.
 
     `base` is an existing weapon id (`"NunchuckPan"`) or a stub class
@@ -244,6 +246,25 @@ def define(new_id: str, base: str | type, *, name: str | None = None, descriptio
         Mob ids (or `{mob: rarity}`) whose kills can drop this weapon's
         blueprint (rarities: Always, Common, Uncommon, Rare, Legendary,
         OverrideLimit). Only meaningful with `unlocked=False`.
+
+    linked, partner_texts, partner_base
+        Some weapons come in sets: off-hand halves (`CrossBow` + `CrossBowOffHand`),
+        evolved or legendary forms (`GoldDigger` -> `GoldDiggerEvolved`), the snake
+        sword's variants. `linked="clone"` (default) copies the whole set under derived ids
+        (`<new_id>OffHand`, ...: see `dcmod.data.clone_weapon`), re-points the links at the
+        copies and registers a factory for every copied partner that the game builds
+        through `tool.Weapon.create` (the partner's own class, with its constructor
+        arguments, e.g. `GoldDigger(hero, item, True)` for the evolved form).
+        `"keep"` copies only the weapon (its links still name the originals), `"none"`
+        removes the links, a mapping `{partner id: new id or None}` names partners yourself.
+        `partner_texts={"CrossBowOffHand": {"name": "...", "description": "...", "flavor": "..."}}`
+        sets the display texts of a copied partner (keyed by its ORIGINAL id; registered as
+        `<NEW_ID>_<PARTNER_ID>_NAME` ...); without it the partner shares the original's texts.
+        `partner_base={"CrossBowOffHand": MyOffHand}` builds that partner from your class
+        instead (a stub class or an id, as `base`; with a class the constructor arguments of
+        the same partner in the game's table are used).
+        Where the game's code hard-codes partner ids a copy still talks to the originals; a
+        warning names those cases (`dcmod.data.CLASS_LITERALS`).
 
     The weapon joins the base's loot group, so the game's normal loot
     generation (chests, mobs, shops) picks it up like any other weapon.
@@ -278,18 +299,63 @@ def define(new_id: str, base: str | type, *, name: str | None = None, descriptio
     mobs = dict.fromkeys(blueprint_from, blueprint_rarity) if not isinstance(blueprint_from, Mapping) \
         else dict(blueprint_from)
 
+    if not (linked in ("clone", "keep", "none") or isinstance(linked, Mapping)):
+        raise ValueError(f"linked must be 'clone', 'keep', 'none' or a mapping of partner ids, not {linked!r}")
+    partner_entries = {key: _entry_for(value, key) for key, value in (partner_base or {}).items()}
+    partner_item_changes: dict[str, dict[str, Any]] = {}
+    for partner, partner_text in (partner_texts or {}).items():
+        changes = {}
+        for field, suffix, key in (("name", "NAME", "name"), ("gameplayDesc", "GAMEPLAYDESC", "description"),
+                                   ("ambiantDesc", "AMBIANTDESC", "flavor")):
+            if key in partner_text:
+                lang_key = f"{new_id.upper()}_{partner.upper()}_{suffix}"
+                texts[lang_key] = partner_text[key]
+                changes[field] = lang_key
+        unknown = set(partner_text) - {"name", "description", "flavor"}
+        if unknown:
+            raise ValueError(f"partner_texts[{partner!r}] has unknown keys {sorted(unknown)}; "
+                             f"use name, description, flavor")
+        partner_item_changes[partner] = changes
+
     parts: list[Registration] = []
     if texts:
         from . import lang
         parts.append(lang.add(texts))
-    parts.append(_data.clone_weapon(source_id, new_id, item=item_changes, weapon=dict(weapon or {})))
+    mod = current_mod()
+    owner = mod.id if mod is not None else None
+    partner_ids: list[str] = []    # copied partners given a factory (they follow the data patch)
+    cloned: dict[str, str] = {}    # original id -> new id, once the data patch ran
+
+    def on_plan(plan: dict[str, str]) -> None:
+        cloned.clear()
+        cloned.update(plan)
+        for original, copy_id in plan.items():
+            if original == source_id:
+                continue
+            if copy_id not in partner_ids:
+                _register_partner(original, copy_id, partner_entries.get(original), partner_ids, owner)
+        notes = [f"{key}: {text}" for key, text in _data.CLASS_LITERALS.items() if key in plan]
+        if notes and linked not in ("keep", "none"):
+            _log.warning("weapon %r: the game's code hard-codes ids in %s; the copy still talks to the originals "
+                         "there (docs/dcmod-data.md)", new_id, "; ".join(dict.fromkeys(notes)))
+
+    partner_changes = {key: {"item": value} for key, value in partner_item_changes.items() if value}
+    patch = _data._clone_weapon_patch(source_id, new_id, item_changes, dict(weapon or {}), linked,
+                                      partner_changes or None, on_plan)
+    parts.append(cdb.register(patch))
 
     def finish(db: CastleDB) -> None:
-        row = db["item"].find(new_id)
-        if unlocked:
-            row["tags"] = [tag for tag in row.get("tags", []) if _tag_name(tag) != "NeedManualUnlock"]
-        if drops is not None:
-            row["droppable"] = drops
+        for original, copy_id in cloned.items():
+            row = db["item"].find(copy_id)
+            if unlocked:
+                row["tags"] = [tag for tag in row.get("tags", []) if _tag_name(tag) != "NeedManualUnlock"]
+                if original != source_id:
+                    row["cellCost"] = 0
+            if original == source_id:
+                if drops is not None:
+                    row["droppable"] = drops
+            elif drops is False and row.get("droppable"):
+                row["droppable"] = False      # partners stay as hidden as the original made them
         for mob, rarity in mobs.items():
             db["mob"].find(mob).setdefault("blueprints", []).append(
                 {"item": new_id, "rarity": rarity, "minDifficulty": 0})
@@ -300,8 +366,8 @@ def define(new_id: str, base: str | type, *, name: str | None = None, descriptio
         return klass(hero, inventory_item, *extra)
 
     parts.append(register(new_id, make))
-    mod = current_mod()
-    _defined[new_id] = mod.id if mod is not None else None
+    parts.append(Registration(lambda: [_factories.pop(key, None) for key in list(partner_ids)]))
+    _defined[new_id] = owner
 
     def remove() -> None:
         _defined.pop(new_id, None)
@@ -309,6 +375,34 @@ def define(new_id: str, base: str | type, *, name: str | None = None, descriptio
             part.close()
 
     return Registration(remove)
+
+
+def _register_partner(original: str, copy_id: str, entry: tuple[type, str, list] | None, owned: list[str],
+                      owner: str | None) -> None:
+    """Give the copy `copy_id` of linked weapon `original` a factory: the game's class for `original`
+    with its constructor arguments (`GoldDiggerEvolved` -> `GoldDigger(hero, item, True)`), or `entry`.
+    Ids the game never builds through `Weapon.create` (`FlyingSwordCallback`) need none."""
+    if entry is None:
+        try:
+            table = classes()
+        except WeaponTableError:
+            return
+        if original not in table:
+            return
+        name, *extra = table[original]
+        klass = resolve_class(name)
+    else:
+        klass, _, extra = entry
+    if copy_id in _factories:
+        _log.warning("a weapon factory for the copied partner %r of %r is already registered; keeping it",
+                     copy_id, original)
+        return
+
+    def make(hero: Any, inventory_item: Any) -> Any:
+        return klass(hero, inventory_item, *extra)
+
+    _factories[copy_id] = (make, owner)
+    owned.append(copy_id)
 
 
 def _tag_name(tag: Any) -> Any:

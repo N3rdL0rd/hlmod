@@ -232,6 +232,195 @@ class CloneWeaponTests(unittest.TestCase):
         self.assertIn("not a weapon group", logs.output[0])
 
 
+def _linked_document():
+    """Items shaped like the game's: pairs, a three-way snake set, a form chain and a self link."""
+    def col(name, type_str, **extra):
+        return {"name": name, "typeStr": type_str, **extra}
+
+    def row(item_id, group=5, tags=(), **links):
+        common = {k: v for k, v in links.items() if k in ("item", "legendaryForm", "reqItem", "linkedItems")}
+        line = {"id": item_id, "name": item_id.upper(), "group": group, "tags": [{"tag": t} for t in tags]}
+        if common:
+            line["commonProps"] = common
+        if "item2" in links:
+            line["props"] = {"item2": links["item2"]}
+        return line
+
+    items = [
+        row("Bow", tags=("DualWeaponBase",), item="BowOffHand"),
+        row("BowOffHand", tags=("DualWeaponOffhand",), item="Bow"),
+        row("Left", 4, ("DualWeaponBase",), item="Right", legendaryForm="Both"),
+        row("Right", 4, ("DualWeaponOffhand",), item="Left", legendaryForm="Both"),
+        row("Both", 4),
+        row("SnakeWeapon", 4, item="SnakeSwap"),
+        row("SnakeAlt", 4, item="SnakeSwap"),
+        row("SnakeSwap", 4, item="SnakeWeapon", item2="SnakeAlt"),
+        row("Digger", 4, item="DiggerEvolved"),
+        row("DiggerEvolved", 4, item="Digger"),
+        row("Loner", 4),
+        row("Pet", 4, item="Pet"),
+        row("Hub", 4, linkedItems=[{"item": "Loner"}, {"item": "Pet"}]),
+        row("Taken", 4),
+    ]
+    return cdb.CastleDB({"sheets": [
+        {"name": "item", "columns": [col("id", "0"), col("name", "1"), col("group", "3", opt=True)],
+         "lines": items, "separators": [0], "props": {"separatorTitles": ["All"], "hasGroup": True}},
+        {"name": "weapon", "columns": [col("item", "6:item"), col("strikeChain", "8")],
+         "lines": [{"item": name, "strikeChain": []} for name in
+                   ("Bow", "BowOffHand", "Left", "Right", "Both", "SnakeWeapon", "SnakeAlt", "SnakeSwap", "Digger")],
+         "separators": [], "props": {}},
+    ]})
+
+
+class LinkedCloneTests(unittest.TestCase):
+    def setUp(self):
+        fake = types.ModuleType("heaps")
+        fake.cdb = cdb
+        patched = mock.patch.dict(sys.modules, {"heaps": fake, "heaps.cdb": cdb})
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.data = _load("dcmod_data_linked_test", "mods/dcmod/data.py")
+        self.captured = []
+        register = mock.patch.object(cdb, "register", lambda fn, **kw: self.captured.append(fn))
+        register.start()
+        self.addCleanup(register.stop)
+
+    def clone(self, source, new, **kwargs):
+        self.captured.clear()
+        self.data.clone_weapon(source, new, **kwargs)
+        db = _linked_document()
+        self.captured[0](db)
+        return db
+
+    @staticmethod
+    def link(db, item_id, *path):
+        value = db["item"][item_id]
+        for step in path:
+            value = value[step]
+        return value
+
+    def test_pair_is_cloned_and_re_pointed_both_ways_with_derived_id(self):
+        db = self.clone("Bow", "MyBow")
+        self.assertEqual(self.link(db, "MyBow", "commonProps", "item"), "MyBowOffHand")
+        self.assertEqual(self.link(db, "MyBowOffHand", "commonProps", "item"), "MyBow")
+        self.assertEqual(self.link(db, "Bow", "commonProps", "item"), "BowOffHand")      # originals untouched
+        self.assertEqual(self.link(db, "BowOffHand", "commonProps", "item"), "Bow")
+        self.assertIn("MyBowOffHand", db["weapon"])
+        self.assertEqual(len(db["item"]), 14 + 2)
+        self.assertEqual([t["tag"] for t in db["item"]["MyBowOffHand"]["tags"]], ["DualWeaponOffhand"])
+
+    def test_cloning_the_off_hand_half_clones_the_main_half_too(self):
+        db = self.clone("BowOffHand", "MyHand")
+        self.assertEqual(self.link(db, "MyHand", "commonProps", "item"), "MyHand_Bow")
+        self.assertEqual(self.link(db, "MyHand_Bow", "commonProps", "item"), "MyHand")
+
+    def test_left_right_forms_and_legendary_form_are_all_re_pointed(self):
+        db = self.clone("Left", "MyLeft")
+        self.assertEqual(self.link(db, "MyLeft", "commonProps", "item"), "MyRight")
+        self.assertEqual(self.link(db, "MyRight", "commonProps", "item"), "MyLeft")
+        form = self.link(db, "MyLeft", "commonProps", "legendaryForm")
+        self.assertEqual(form, "MyBoth")
+        self.assertEqual(self.link(db, "MyRight", "commonProps", "legendaryForm"), form)
+        self.assertIn(form, db["item"])
+        self.assertEqual(self.link(db, "Left", "commonProps", "legendaryForm"), "Both")
+        self.assertEqual(self.link(db, "Right", "commonProps", "item"), "Left")
+
+    def test_three_way_cycle_and_item2(self):
+        db = self.clone("SnakeSwap", "NewSwap")
+        self.assertEqual(self.link(db, "NewSwap", "commonProps", "item"), "NewWeapon")
+        self.assertEqual(self.link(db, "NewSwap", "props", "item2"), "NewAlt")
+        self.assertEqual(self.link(db, "NewWeapon", "commonProps", "item"), "NewSwap")
+        self.assertEqual(self.link(db, "NewAlt", "commonProps", "item"), "NewSwap")
+        self.assertEqual(self.link(db, "SnakeSwap", "props", "item2"), "SnakeAlt")
+        names = [row["id"] for row in db["item"].lines]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_suffix_follows_the_source_name_when_it_matches(self):
+        self.assertEqual(self.data.derive_partner_id("CrossBow", "MyBow", "CrossBowOffHand"), "MyBowOffHand")
+        self.assertEqual(self.data.derive_partner_id("TickScytheLeft", "TwinLeft", "TickScytheRight"), "TwinRight")
+        self.assertEqual(self.data.derive_partner_id("ExplosiveCrossBowOffHand", "MyHandOffHand", "ExplosiveCrossBow"), "MyHand")
+        self.assertEqual(self.data.derive_partner_id("SnakeWeapon", "NewSnakeWeapon", "SnakeSwap"), "NewSnakeSwap")
+        self.assertEqual(self.data.derive_partner_id("GoldDigger", "Miner", "GoldDiggerEvolved"), "MinerEvolved")
+        self.assertEqual(self.data.derive_partner_id("MachetePistol", "Blade", "Pistol"), "Blade_Pistol")
+        self.assertEqual(self.data.derive_partner_id("TickScytheLeft", "MyTickScytheLeft", "CombinedTickScythe"),
+                         "MyCombinedTickScythe")
+
+    def test_self_link_and_unlinked_weapon(self):
+        db = self.clone("Pet", "Pet2")
+        self.assertEqual(self.link(db, "Pet2", "commonProps", "item") if "commonProps" in db["item"]["Pet2"] else None, "Pet2")
+        self.assertEqual(len(db["item"]), 14 + 1)
+        db = self.clone("Loner", "Loner2")
+        self.assertEqual(len(db["item"]), 14 + 1)
+
+    def test_linked_items_list_is_followed_and_re_pointed(self):
+        db = self.clone("Hub", "Hub2")
+        entries = self.link(db, "Hub2", "commonProps", "linkedItems")
+        self.assertEqual([e["item"] for e in entries], ["Hub2_Loner", "Hub2_Pet"])
+        self.assertEqual(self.link(db, "Hub", "commonProps", "linkedItems"), [{"item": "Loner"}, {"item": "Pet"}])
+
+    def test_keep_is_the_old_behaviour(self):
+        db = self.clone("Bow", "MyBow", linked="keep")
+        self.assertEqual(self.link(db, "MyBow", "commonProps", "item"), "BowOffHand")
+        self.assertEqual(len(db["item"]), 14 + 1)
+        self.assertNotIn("MyBowOffHand", db["item"])
+
+    def test_none_removes_links_and_pair_tags(self):
+        db = self.clone("Left", "Lone", linked="none")
+        row = db["item"]["Lone"]
+        self.assertEqual(row["commonProps"], {})
+        self.assertEqual(row["tags"], [])
+        self.assertEqual(len(db["item"]), 14 + 1)
+
+    def test_mapping_names_partners_and_none_keeps_one_uncloned(self):
+        db = self.clone("SnakeSwap", "NewSwap", linked={"SnakeWeapon": "Fang", "SnakeAlt": None})
+        self.assertEqual(self.link(db, "NewSwap", "commonProps", "item"), "Fang")
+        self.assertEqual(self.link(db, "NewSwap", "props", "item2"), "SnakeAlt")      # left on the original
+        self.assertEqual(self.link(db, "Fang", "commonProps", "item"), "NewSwap")
+        self.assertNotIn("NewAlt", db["item"])
+
+    def test_explicit_overrides_win_over_re_pointing(self):
+        db = self.clone("Bow", "MyBow", item={"commonProps": {"item": "Loner"}})
+        self.assertEqual(self.link(db, "MyBow", "commonProps", "item"), "Loner")
+        self.assertEqual(self.link(db, "MyBowOffHand", "commonProps", "item"), "MyBow")
+
+    def test_partner_overrides_by_original_id(self):
+        db = self.clone("Bow", "MyBow", partners={"BowOffHand": {"item": {"name": "HAND"}}})
+        self.assertEqual(db["item"]["MyBowOffHand"]["name"], "HAND")
+        self.assertEqual(db["item"]["MyBow"]["name"], "BOW")
+
+    def test_derived_id_clash_is_an_error_naming_the_fix(self):
+        with self.assertRaisesRegex(self.data.CdbError, r"MyBowOffHand.*taken.*linked=\{'BowOffHand'"):
+            db = _linked_document()
+            db["item"].add({"id": "MyBowOffHand", "group": 5})
+            self.captured.clear()
+            self.data.clone_weapon("Bow", "MyBow")
+            self.captured[0](db)
+        db = _linked_document()
+        with self.assertRaisesRegex(self.data.CdbError, "already exists"):
+            self.captured.clear()
+            self.data.clone_weapon("Bow", "Taken", linked={"BowOffHand": "Taken2"})
+            self.captured[0](db)
+
+    def test_unknown_partner_override_warns(self):
+        with self.assertLogs("dcmod.data", "WARNING") as logs:
+            self.clone("Bow", "MyBow", partners={"Nope": {"item": {}}})
+        self.assertIn("names no copied partner", logs.output[0])
+
+    def test_bad_linked_value(self):
+        with self.assertRaises(ValueError):
+            self.data.clone_weapon("Bow", "X", linked="both")
+
+    def test_class_literals_are_logged_for_the_known_cases(self):
+        db = _linked_document()
+        db["item"].add({"id": "CrossBow", "group": 5, "commonProps": {"item": "CrossBowOffHand"}})
+        db["item"].add({"id": "CrossBowOffHand", "group": 5, "commonProps": {"item": "CrossBow"}})
+        self.captured.clear()
+        self.data.clone_weapon("CrossBow", "MyBow")
+        with self.assertLogs("dcmod.data", "INFO") as logs:
+            self.captured[0](db)
+        self.assertTrue(any('exactly "CrossBow"' in line for line in logs.output))
+
+
 REAL_PAK = Path.home() / ".local/share/Steam/steamapps/common/Dead Cells/res.pak"
 
 
@@ -247,7 +436,23 @@ class RealDataTests(unittest.TestCase):
         self.assertEqual(len(report.checked), 8)
         self.assertEqual(report.failed, {})
         self.assertEqual(report.define_failures, {})
-        self.assertEqual(report.warnings, [])
+        self.assertEqual(sorted(report.linked_clean), ["CrossBow", "FlyingSword", "GoldDigger"])
+        # the `define(linked=...)` samples warn about ids the game's classes hard-code, nothing else
+        self.assertTrue(all("hard-codes ids" in line for line in report.warnings), report.warnings)
+
+    def test_all_22_linked_weapons_clone_as_closed_sets(self):
+        checker = _load("check_weapons_tool", "tools/check_weapons.py")
+        with checker.modules() as (real_cdb, real_data, _weapons):
+            raw = checker.read_data_cdb(REAL_PAK)
+            base_db = real_cdb.CastleDB.loads(raw)
+            linked = [w for w in checker.weapon_ids(base_db) if real_data.links_of(base_db["item"][w])]
+            self.assertEqual(len(linked), 22)
+            baseline = set(base_db.validate())
+            report = checker.Report()
+            for weapon in linked:
+                checker.check_linked(real_cdb, real_data, raw, base_db, baseline, weapon, report)
+            self.assertEqual(report.failed, {})
+            self.assertEqual(len(report.linked_clean), 22)
 
 
 def _mo(entries: dict[str, str], big=False) -> bytes:
