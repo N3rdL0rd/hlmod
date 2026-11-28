@@ -5,7 +5,7 @@ exactly the code the runtime uses instead of a second implementation.
   the version/dependency grammar and the dependency resolver. It is embedded in
   the native runtime, so an install has no copy: it comes from a checkout
   (`HLMOD_REPO`, or the checkout this package lives in) or, in a built wheel,
-  from `hlmod_sdk/_vendor/mod_sorter.py` (copied in by `pyproject.toml`).
+  from `hlmod_sdk/_vendor/mod_sorter.py` (a checked-in copy; a test keeps it identical to hlmod-hl's).
 * the `.hlpatch` parser (`mods/modcore/_patches`) and the `.pak` writer
   (`mods/heaps/pak.py`): taken from the target install's `mods/` directory when
   one is given, else from a checkout.
