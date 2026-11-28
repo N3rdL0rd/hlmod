@@ -90,6 +90,11 @@ Things that pass their tests but were never seen in the real game:
 - **Interplay with the game's own mod layer** (`tool.mod.ModManager`, `CDBManager`): see the
   hscript report; nothing beyond the reload hook is implemented.
 
+- **DCCM compatibility.** Deferred: porting DCCM mods to hlmod is the supported path. A feasibility
+  study (hosting .NET inside `hl`, `reports/dccm-on-hlmod-vm.md`, local only) found it possible on Linux but
+  months of work; a cheap first step if wanted is loading a DCCM mod's `res.pak`/`data.cdb` through
+  `heaps.add_pak` and the cdb diff tooling.
+
 ## 4. Native layer (`hlmod-hl`)
 
 - **More patch kinds.** Adding new functions,
