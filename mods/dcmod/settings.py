@@ -26,19 +26,24 @@ T = TypeVar("T", bool, int, float, str)
 class _Setting(Generic[T]):
     """One typed key in dcmod's config table, resolved live on every read."""
 
-    __slots__ = ("_key", "_default", "_doc", "_complained", "minimum", "maximum", "step", "choices", "color")
+    __slots__ = ("_key", "_default", "_doc", "_complained", "minimum", "maximum", "step", "choices", "color", "style")
 
     def __init__(self, default: T, doc: str, *, minimum: float | None = None, maximum: float | None = None,
-                 step: float | None = None, choices: Any = None, color: bool = False) -> None:
+                 step: float | None = None, choices: Any = None, color: bool = False,
+                 style: str | None = None) -> None:
         """`minimum`/`maximum` (and `step`) give a number a slider on the settings
-        page; `choices` (values, `(value, label)` pairs or a dict) a selector;
-        `color=True` marks an int as a `0xRRGGBB` colour. Without any of them a
-        non-boolean has no widget (the game cannot type text or numbers)."""
+        page; `choices` (values, `(value, label)` pairs or a dict) a selector, an
+        arrow selector unless `style="radio"` asks for a single-choice list (all
+        options visible, best for a few); `color=True` marks an int as a
+        `0xRRGGBB` colour. Without any of them a non-boolean has no widget (the
+        game cannot type text or numbers)."""
+        if style not in (None, "arrows", "radio"):
+            raise ValueError(f"style must be 'arrows' or 'radio', not {style!r}")
         self._default = default
         self._doc = doc
         self._complained = False
         self.minimum, self.maximum, self.step = minimum, maximum, step
-        self.choices, self.color = choices, color
+        self.choices, self.color, self.style = choices, color, style
 
     def __set_name__(self, owner: type, name: str) -> None:
         self._key = name

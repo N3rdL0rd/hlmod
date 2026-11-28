@@ -12,6 +12,8 @@
         page.slider("Volume", lambda: cfg["volume"], lambda v: cfg.__setitem__("volume", v), 0, 100, step=5)
         page.choice("Mode", ["easy", "hard"], lambda: cfg["mode"], lambda v: cfg.__setitem__("mode", v))
         page.color("Tint", lambda: cfg["tint"], lambda rgb: cfg.__setitem__("tint", rgb))
+        page.radio("Difficulty", ["easy", "hard"], lambda: cfg["mode"], lambda v: cfg.__setitem__("mode", v))
+        page.keybind("Open panel", "open_panel", default_key=112)   # then keys.is_pressed("open_panel")
 
     menu.settings_page("My Mod", my_settings)     # a native row per setting (see settings_page)
     menu.pause_button("My Mod: hello", say_hello) # a button in the pause menu
@@ -26,8 +28,10 @@ Text goes through the
 `str` (shown as given) or `lang.key("MY_KEY", default="English text")`, which
 is looked up in the current language each time the page is built (pages are
 rebuilt whenever they open). Sliders, choices and colours are the game's own
-widgets (`addSliderWidget`, `addListWidget`, `addHSVColorWidget`); there is no
-free-text or number-typing widget in the game's options, so none is offered.
+widgets (`addSliderWidget`, `addListWidget`, `addHSVColorWidget`); `radio` rows are
+`addRadioWidget` rows; `keybind` rows rebind a mod's own action (`dcmod.keys`) with a
+simple widget that captures the next key. There is no free-text or number-typing
+widget in the game's options, so none is offered.
 """
 from __future__ import annotations
 
@@ -215,6 +219,39 @@ class PageBuilder:
         # text offset 5: what the game uses for these rows (as for its simple widgets)
         self._options.addListWidget(label, description, picked, index, len(values), texts, 5, self._flow)
 
+    def radio(self, label: lang.Text, options: Any, get: Callable[[], Any], set: Callable[[Any], None], *,
+              description: lang.Text | None = None) -> None:
+        """A single-choice list: one row per option, all visible, the current one marked
+        (the game's `addRadioWidget`, as its Video page uses for full screen / windowed).
+
+        `options` is a list of values, `(value, label)` pairs or a dict `{value: label}`,
+        as for `choice`; `label` is the heading above the rows (empty: no heading) and
+        `description` a line of text below it. `get()` returns the current value; no row
+        is marked when it is not among the options. `set(value)` is called with the
+        option's value (never an index) when the player picks a row other than the
+        current one. After a pick the game rebuilds the page, so `get()` is read again.
+        Use `radio` for a few options (about six or fewer) that the player should see side
+        by side or whose labels are long; use `choice` (arrows) for many options or when
+        the page is crowded: it takes one row however many options there are."""
+        entries = _choice_entries(options)
+        if not entries:
+            raise ValueError(f"radio {label!r}: no options")
+        label, description = lang.render(label), lang.render(description)
+        values = [value for value, _ in entries]
+        current = _guarded(self._owner, label, get)()
+        write = _guarded(self._owner, label, set)
+        if label:
+            self._options.addSeparator(label, self._flow)
+        if description:
+            self._text_line(description)
+        for value, text in entries:
+            def pick(value: Any = value) -> None:
+                if value != current:
+                    write(value)
+
+            self._options.addRadioWidget(lang.render(text), None, pick, current in values and value == current,
+                                         self._flow)
+
     def color(self, label: lang.Text, get: Callable[[], int], set: Callable[[int], None], *,
               description: lang.Text | None = None,
               enabled: tuple[Callable[[], bool], Callable[[bool], None]] | None = None) -> None:
@@ -246,6 +283,63 @@ class PageBuilder:
 
         self._options.addHSVColorWidget(label, description, toggled, shown["on"], changed,
                                         int(current) & 0xFFFFFF, self._flow)
+
+    def keybind(self, label: lang.Text, action: str, *, default_key: int | None = None,
+                default_pad: int | None = None, keyboard: bool = True, gamepad: bool | None = None,
+                description: lang.Text | None = None) -> None:
+        """Rebinding row(s) for the mod's own `action` (see `dcmod.keys`).
+
+        Adds a keyboard row and, when `gamepad` is true (default: when `default_pad` is
+        given), a gamepad row; `keyboard=False` leaves the keyboard row out. Each row is a
+        simple widget whose subtitle shows the current binding (and `(also: Jump)` when
+        the game or another mod uses it too). Choosing it waits for the next key or
+        button: Escape cancels, Backspace/Delete unbind. The action is declared here
+        when `menu.keybind` / `keys.register` has not done so. `default_key` is an
+        `hxd.Key` code, `default_pad` a game gamepad button id. The mod reads the
+        binding with `keys.is_pressed(action)` / `keys.is_down(action)`."""
+        from dcmod import keys
+        if gamepad is None:
+            gamepad = default_pad is not None
+        if not (keyboard or gamepad):
+            raise ValueError(f"keybind {action!r}: neither a keyboard nor a gamepad row requested")
+        entry = keys._ensure(self._owner.id if self._owner is not None else None, action, label, default_key,
+                             default_pad)
+        label = lang.render(label)
+        for kind, wanted in (("key", keyboard), ("pad", gamepad)):
+            if wanted:
+                self._keybind_row(keys, entry, kind, label)
+        if description:
+            self._text_line(description)
+
+    def _keybind_row(self, keys: Any, entry: Any, kind: str, label: str) -> None:
+        options = self._options
+        holder: dict[str, Any] = {}
+
+        def show(text: str) -> None:
+            try:
+                holder["text"].set_text(text)
+                holder["widget"].reflow()
+            except Exception:
+                _log.debug("Could not update the subtitle of %r", label, exc_info=True)
+
+        def finished(outcome: str) -> None:
+            show(keys.describe(entry, kind))
+
+        def choose() -> None:
+            if keys.capturing():
+                return
+            if keys.start_capture(entry, kind, options, finished):
+                show(str(_texts.T("KEY_PRESS_KEY" if kind == "key" else "KEY_PRESS_BUTTON")))
+
+        widget = _simple_row(options, label, keys.describe(entry, kind), _guarded(self._owner, label, choose),
+                             self._flow)
+        try:
+            kids = widget.children   # same layout `_simple_row` indents: the last child holds title, then subtitle
+            rows = kids.getDyn(kids.length - 1)
+            holder["text"] = rows.children.getDyn(1)
+            holder["widget"] = widget
+        except Exception:
+            _log.debug("Could not find the subtitle of %r", label, exc_info=True)
 
     def separator(self, title: lang.Text = "") -> None:
         """A heading (or just a gap when `title` is empty)."""
@@ -302,7 +396,7 @@ def _setting_row(value: Any) -> str | None:
     if not isinstance(getattr(value, "doc", None), (str, lang.LazyText)) or default is None:
         return None
     if getattr(value, "choices", None):
-        return "choice"
+        return "radio" if getattr(value, "style", None) == "radio" else "choice"
     if type(default) is bool:
         return "toggle"
     if type(default) is int and getattr(value, "color", False):
@@ -319,7 +413,8 @@ def settings_page(title: lang.Text, settings: Any, *, exclude: tuple[str, ...] =
     like `dcmod.settings.Settings` (class attributes with a `default` and a
     `doc`, plus optional metadata). The row follows the setting:
 
-    * `choices=` (values, `(value, label)` pairs or a dict): an arrow selector;
+    * `choices=` (values, `(value, label)` pairs or a dict): an arrow selector, or with
+      `style="radio"` a single-choice list (`radio`);
     * a `bool`: a toggle;
     * an `int` with `color=True`: the colour row (value `0xRRGGBB`);
     * an `int`/`float` with `minimum=` and `maximum=` (and optionally `step=`): a slider.
@@ -352,6 +447,8 @@ def settings_page(title: lang.Text, settings: Any, *, exclude: tuple[str, ...] =
                 page.toggle(label, read, write, description=doc)
             elif kind == "choice":
                 page.choice(label, setting.choices, read, write, description=doc)
+            elif kind == "radio":
+                page.radio(label, setting.choices, read, write, description=doc)
             elif kind == "color":
                 page.color(label, read, write, description=doc)
             else:
@@ -426,6 +523,34 @@ def color(label: lang.Text, get: Callable[[], int], set: Callable[[int], None], 
           enabled: tuple[Callable[[], bool], Callable[[bool], None]] | None = None) -> Registration:
     """A colour row on the calling mod's page; see `PageBuilder.color`."""
     return _loose_row("color", ((label, get, set), {"description": description, "enabled": enabled}))
+
+
+def radio(label: lang.Text, options: Any, get: Callable[[], Any], set: Callable[[Any], None], *,
+          description: lang.Text | None = None) -> Registration:
+    """A single-choice list on the calling mod's page; see `PageBuilder.radio`."""
+    return _loose_row("radio", ((label, options, get, set), {"description": description}))
+
+
+def keybind(label: lang.Text, action: str, *, default_key: int | None = None, default_pad: int | None = None,
+            keyboard: bool = True, gamepad: bool | None = None,
+            description: lang.Text | None = None) -> Registration:
+    """Declare the mod's own `action` (see `dcmod.keys`) and add its rebinding row(s) to the
+    calling mod's page; see `PageBuilder.keybind`. The `Registration` removes the rows and the action."""
+    from dcmod import keys
+    declared = keys.register(action, label=label, default_key=default_key, default_pad=default_pad)
+    try:
+        row = _loose_row("keybind", ((label, action), {"default_key": default_key, "default_pad": default_pad,
+                                                       "keyboard": keyboard, "gamepad": gamepad,
+                                                       "description": description}))
+    except BaseException:
+        declared.close()
+        raise
+
+    def remove() -> None:
+        row.close()
+        declared.close()
+
+    return Registration(remove)
 
 
 def _page_for(section: Any) -> Page | None:
