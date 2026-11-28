@@ -9,8 +9,8 @@ the result.
     from dcmod import data
 
     data.modify("item", "HealthFlask", name="Bigger Flask")
-    data.set("weapon", "RapierBase", "strikeChain[2].power[0]", 40)   # one value, by path
-    data.clone_weapon("RapierBase", "MyRapier", item={"name": "My Rapier"},
+    data.set("weapon", "Rapier", "strikeChain[2].power[0]", 40)   # one value, by path
+    data.clone_weapon("Rapier", "MyRapier", item={"name": "My Rapier"},
                       weapon={"strikeChain": [...]})
 
 Sheet and column names are the game's own; browse `res.pak`'s `data.cdb` with
@@ -52,7 +52,7 @@ def modify(sheet: str, key: Any, changes: dict[str, Any] | None = None, **fields
 
 def set(sheet: str, key: Any, path: str, value: Any) -> Registration:
     """Set one value inside a line by path, leaving the rest alone:
-    `data.set("weapon", "RapierBase", "strikeChain[2].power[0]", 40)`. Paths use
+    `data.set("weapon", "Rapier", "strikeChain[2].power[0]", 40)`. Paths use
     `.` for fields and `[n]` for list items; a bad path is logged with the
     failing segment and what exists."""
     return cdb.set(sheet, key, path, value)
@@ -89,7 +89,7 @@ def clone_weapon(source: str, new_id: str, *, item: dict[str, Any] | None = None
             raise CdbError(f"clone_weapon: no item {source!r} to copy"
                            + (f"; similar ids: {', '.join(near)}" if near else ""))
         group = items[source].get("group", 0)
-        if group not in WEAPON_GROUPS:
+        if group not in WEAPON_GROUPS and source not in db["weapon"]:
             titles = items.groups
             name = titles[group] if isinstance(group, int) and 0 <= group < len(titles) else group
             _log.warning("clone_weapon: %r is in item group %r (%s), not a weapon group (%s); "

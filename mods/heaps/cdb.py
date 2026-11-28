@@ -245,6 +245,8 @@ class Sheet:
         line.update(copy.deepcopy(changes or {}))
         line.update(copy.deepcopy(fields))
         self._insert(index + 1, line, group_end=True)
+        if self.db is not None:
+            self.db._cloned[(self.name, new_key)] = source_key
         return line
 
     def modify(self, key_value: Any, changes: dict[str, Any] | None = None, **fields: Any) -> dict[str, Any]:
@@ -363,6 +365,8 @@ class CastleDB:
             raise CdbError("Not a CastleDB document: missing 'sheets'")
         self.data = data
         self._index: dict[str, Sheet] = {}
+        # (sheet, new key) -> source key of lines made by `Sheet.clone`: a copy inherits its source's problems.
+        self._cloned: dict[tuple[str, Any], Any] = {}
 
     @classmethod
     def loads(cls, text: str | bytes) -> "CastleDB":
@@ -488,6 +492,26 @@ class CastleDB:
                 continue
             self._check_sheet(sheet, problems, key_sets)
         return problems
+
+    def new_problems(self, baseline: "set[Problem] | frozenset[Problem]") -> list[Problem]:
+        """`validate()` minus `baseline` (the problems of the unpatched data). A line made by
+        `Sheet.clone` repeats whatever its source's baseline problems are (stale columns the
+        game itself ships with); those are not new."""
+        found = []
+        for problem in self.validate():
+            if problem in baseline or self._inherited(problem, baseline):
+                continue
+            found.append(problem)
+        return found
+
+    def _inherited(self, problem: Problem, baseline: "set[Problem] | frozenset[Problem]") -> bool:
+        key, seen = problem.key, _set()
+        while (problem.sheet, key) in self._cloned and (problem.sheet, key) not in seen:
+            seen.add((problem.sheet, key))
+            key = self._cloned[(problem.sheet, key)]
+            if replace(problem, key=key) in baseline:
+                return True
+        return False
 
     def _ref_keys(self, name: str, cache: dict[str, set[Any] | None]) -> set[Any] | None:
         """The keys a `6:name` reference may use, or None when unknowable."""
@@ -673,7 +697,7 @@ def apply_patches(path: str, data: bytes) -> bytes:
     warned: set[tuple] = _set()
     for _, _, patch, registration in tuple(entries):
         owner = getattr(getattr(registration, "owner", None), "id", "<unowned>")
-        snapshot = db.dumps()
+        snapshot, cloned = db.dumps(), dict(db._cloned)
         try:
             patch(db)
         except Exception:
@@ -681,6 +705,7 @@ def apply_patches(path: str, data: bytes) -> bytes:
             # the game's data in a state nobody intended.
             db.data = json.loads(snapshot)
             db._index.clear()
+            db._cloned = cloned
             _log.exception("CastleDB patch from mod %s failed on %s; skipped", owner, path)
             continue
         if prints is None:
@@ -713,9 +738,7 @@ def _report_problems(path: str, db: CastleDB, baseline: set[Problem], touched: d
     """Log (as warnings) the problems the patches introduced. Problems already
     in the unpatched data are the game's own and not reported."""
     try:
-        for problem in db.validate():
-            if problem in baseline:
-                continue
+        for problem in db.new_problems(baseline):
             owner = touched.get((problem.sheet, problem.key))
             note = ""
             if problem.target is not None and problem.target in removed_by:
