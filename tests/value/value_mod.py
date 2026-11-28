@@ -301,3 +301,79 @@ def stack_stale(context):
     for proxy in stale:
         expired(proxy)
     print("PYTHON_STALE_REFS_OK", flush=True)
+
+
+# --- Calls with more than nine arguments, through every entry point ---
+from stubs import WideHost, WideTag
+
+KINDS = ("int", "float", "bool", "str", "int64", "tag", "nullable", "default")
+
+
+def wide_args(count):
+    """Canonical argument i of each kind; `expected` mirrors WideFixture's own rendering."""
+    args, text = [], []
+    for i in range(count):
+        kind = KINDS[i % 8]
+        if kind == "int": value = rendered = i * 3 + 1
+        elif kind == "float": value = i + 0.25; rendered = value
+        elif kind == "bool": value = i % 2 == 0; rendered = "true" if value else "false"
+        elif kind == "str": value = rendered = f"s{i}"
+        elif kind == "int64": value = rendered = (1 << 32) + i
+        elif kind == "tag": value = WideTag(f"t{i}"); rendered = f"t{i}"
+        elif kind == "nullable": value = None if i % 4 == 2 else i; rendered = "null" if value is None else i
+        else: value = rendered = i
+        args.append(value)
+        text.append(str(rendered))
+    return args, "|".join(text)
+
+
+def wide_checks():
+    for count in (10, 12, 16, 24):
+        args, expected = wide_args(count)
+        wide = f"$WideFixture.wide{count}"
+        assert hlmod.call(hlmod.findex_for_name(wide), tuple(args)) == expected, count
+        # Defaulted and nullable parameters accept None.
+        none_args = list(args)
+        none_args[7] = None
+        none_args[6] = None
+        parts = expected.split("|")
+        parts[6] = "null"
+        parts[7] = "5"
+        assert hlmod.call(hlmod.findex_for_name(wide), tuple(none_args)) == "|".join(parts), count
+        # Static function and the closure that wraps it.
+        closure = call_wide(f"closure{count}")
+        assert isinstance(closure, HlCallable)
+        assert closure(*args) == expected
+        # Constructor with twelve arguments, then instance methods through the proxy.
+        host_args, host_text = wide_args(12)
+        host = WideHost(*host_args)
+        method = getattr(host, f"method{count}")
+        assert method(*args) == f"{host_text}#{expected}", count
+        # A closure that carries a bound receiver.
+        bound = call_wide(f"bound{count}", host)
+        assert bound(*args) == f"{host_text}#{expected}", count
+        # Python callbacks with this many arguments, invoked from Haxe.
+        invoke = hlmod.findex_for_name(f"$WideFixture.invoke{count}")
+        signature = inspect_native(hlmod.function_type_index(invoke))["arguments"][0]["type_index"]
+        seen = []
+
+        def forward(*received, _count=count):
+            seen.append(len(received))
+            return hlmod.call(hlmod.findex_for_name(f"$WideFixture.wide{_count}"), received)
+
+        callback = HlCallable(hlmod.make_callback(forward, signature))
+        assert call_wide(f"invoke{count}", callback) == expected, count
+        assert seen == [count], seen
+        assert callback(*args) == expected
+    # The limit is large but finite, and the error names the target.
+    raises(TypeError, hlmod.call, hlmod.findex_for_name("$WideFixture.wide10"), tuple(wide_args(9)[0]))
+    print("WIDE_CALL_CHECKS_OK", flush=True)
+
+
+def call_wide(name, *args):
+    return hlmod.call(hlmod.findex_for_name("$WideFixture." + name), args)
+
+
+@hook("$ValueFixture.wideChecks")
+def wide_checks_hook(context):
+    wide_checks()

@@ -240,8 +240,9 @@ rule or raises instead of guessing - this list is that specification:
   allocated have no discoverable size and stay unreadable. Passing `bytes`
   where HL expects `hl.Bytes` copies into a GC-owned buffer, so pass `HlBytes`
   when both sides must share storage.
-- Calls through HL's dynamic dispatcher accept at most nine arguments, counting
-  a bound receiver. Native fields/static globals still follow HL initialization:
+- Calls through HL's dynamic dispatcher accept at most 64 arguments, counting
+  a bound receiver (10, 12, 16 and 24 are tested with mixed Int/Float/Bool/String/Int64/object/nullable
+  arguments); a larger call raises `ValueError` naming the function. Native fields/static globals still follow HL initialization:
   import-time static reads may expose default values before Haxe initialization.
 
 ## See also

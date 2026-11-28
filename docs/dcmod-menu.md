@@ -42,8 +42,9 @@ always show the current state. Rows:
 | `page.label(text)` | a line of plain text |
 | `page.separator(title="")` | a heading, or just a gap |
 
-There are no sliders and no text/number inputs: the game's slider widget takes
-12 arguments and hlmod can pass at most 9 in a dynamic call. Callbacks that
+There are no sliders and no text/number inputs yet. The game's slider widget
+takes 12 arguments, which hlmod can now pass (dynamic calls accept up to 64);
+the menu simply has not been taught to build one. Callbacks that
 raise are logged and never reach the game's UI code; a page function that
 raises shows "This page failed to build". Labels are shown as given (the game
 does not localise them; use `dcmod.lang.t(...)` for translated text).

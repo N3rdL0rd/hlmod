@@ -33,6 +33,10 @@ The only fully supported build targets are Linux (glibc) and Windows (MSVC). Min
 
 dcmod's weapon id table, `predictable_stamp` value and hook names were verified against the Steam `steam-35` build only. Any other build still loads (dcmod logs one warning naming the features that may not work), but `weapons.define(base="<id>")` fails until the build's table is generated. See [dcmod: accepted game builds](./dcmod-builds.md).
 
+## Dynamic calls take at most 64 arguments
+
+Python-to-Haxe calls (`hlmod.call`, closures, methods, constructors) and Python callbacks used to stop at nine arguments (the VM's `hl_dyn_call` marshalled them in fixed arrays); the limit is now 64, counting a bound receiver, and hooks already supported 64. A call over the limit raises `ValueError` naming the function and the limit. `Struct` arguments remain unsupported in dynamic calls.
+
 ## Stack-backed references only live for the hooked call
 
 A hook receives a `hl.Ref<T>` parameter as an `HlRef` over the caller's stack slot (see [By-reference parameters](./mods-hooks-events.md#by-reference-parameters)). It is invalidated when the call ends and cannot be kept: store `.value`, not the reference. A replaced plain value passed to `call_next` is a temporary, so the original's writes to it do not reach the caller. Python subclass overrides of Haxe methods, `hlmod.call` results and field reads still cannot return a stack-backed reference (only heap `HlRef`s can escape).
