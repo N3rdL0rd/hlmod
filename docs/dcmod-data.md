@@ -128,7 +128,7 @@ does not count as changing the source.
 
 ### `clone_weapon`
 
-`data.clone_weapon(source, new_id, item=..., weapon=...)` fails with a clear
+`data.clone_weapon(source, new_id, item=..., weapon=..., linked="clone", partners=...)` fails with a clear
 error (naming similar ids) when `source` has no `item` row, and warns when its
 item group is not a weapon group (4 Melee, 5 Ranged, 6 Shield) and it has no
 `weapon` row (the game's `FlyingSword` is a Power-group item *with* a `weapon`
@@ -138,22 +138,98 @@ Checked against the real `data.cdb` (`python3 tools/check_weapons.py`, offline, 
 `res.pak`): all 141 `weapon` rows clone cleanly through the real patch path. The
 item row, the `weapon` row and every sub-sheet (`item@props`, `item@commonProps`,
 `item@tags`, `weapon@strikeChain` and its `props`/`area`/`fxProps`/...) are deep
-copies with only the key changed; the clone sits in the source's group and keeps
-`group`, `tier1`/`tier2`, `droppable`. `validate()` reports nothing for a clone
+copies with only the key (and the links, below) changed; the clone sits in the source's
+group and keeps `group`, `tier1`/`tier2`, `droppable`. `validate()` reports nothing for a clone
 beyond what its source already has: the game's data ships with 114 stale-column
 problems (e.g. `item.legendAffix`, `weapon@strikeChain.fxFrame`), and a clone repeats
 those of its source, which `CastleDB.new_problems` (used for the log) does not count
 as new. Sub-sheet rows have no ids of their own, so nothing collides.
 
-Limitations:
+#### Linked weapons
 
-* **Linked weapons still point at the originals.** The row is copied verbatim, so
-  `item.commonProps.item` / `legendaryForm` / `reqItem` and `props.item2` keep naming
-  the source's partner: a clone of `CrossBow` has `CrossBowOffHand` as its off-hand
-  (whose own link points back at `CrossBow`, not the clone). Affects 22 weapons
-  (the crossbow/lantern/tick-scythe/snake-sword/club pairs, `GoldDigger` ->
-  `GoldDiggerEvolved`, `MachetePistol`, `HardLightSword`, `FlyingSword`); override with
-  `item={"commonProps": {...}}` after cloning the partner too.
+22 weapons belong to a set: off-hand halves (`CrossBow` + `CrossBowOffHand`, the multi, frost
+and explosive crossbows, `Lantern` + `LanternOffHand`, `HardLightSword` + `HardLightGun`),
+`TickScytheLeft`/`TickScytheRight` and their `CombinedTickScythe` form, `Club` + `ClubBroken`,
+`GoldDigger` -> `GoldDiggerEvolved`, `MachetePistol` -> `Pistol`, the snake sword's three items,
+`FlyingSword` + `FlyingSwordCallback`.
+
+**How the game links them.** Through data, not through names. Decompiling the game (and scanning
+every field read in the bytecode) shows these `item` row fields as the only partner references:
+
+| Field | Used by | Meaning |
+|---|---|---|
+| `commonProps.item` | `InventItem.createPairedItem` (builds the partner of every item tagged `DualWeaponBase` on pickup), `Hero.pickItem` / `dropAndUpdateItem` / `transformInventoryItem`, `OffHandRanged.getMainWeapon` (the off-hand finds its main weapon by this id), `SnakeSwordBase.getOtherWeapon`, `GoldDigger.replaceItem` (`item.clone(true, commonProps.item)` makes the evolved form) | the other half / next form |
+| `commonProps.legendaryForm` | `ItemDrop.initItem`, `Hero.tryToApplyWishesPerk` | the item it becomes (`TickScythe*` -> `CombinedTickScythe`, `MachetePistol` -> `Pistol`) |
+| `props.item2` | `SnakeSwordSwap.getOtherWeapon` | second partner |
+| `commonProps.linkedItems[].item` | `Inventory.findItemKindOrTransformed`, head unlock checks | list of related items (none of the 22 uses it, dcmod handles it anyway) |
+| `commonProps.reqItem` | the Collector (unlock chain) | not a partner; rewritten only if it points into the copied set |
+
+No code derives a partner id by naming convention (`id + "OffHand"` appears nowhere), so a derived id
+needs no particular shape for the data path to work. dcmod still picks `<new_id>OffHand` for
+`CrossBow` -> `CrossBowOffHand` because that reads naturally (`derive_partner_id` below).
+
+**What `linked=` does.**
+
+```python
+data.clone_weapon("CrossBow", "MyBow")                       # linked="clone": also MyBowOffHand
+data.clone_weapon("CrossBow", "MyBow", linked="keep")        # only MyBow; still points at CrossBowOffHand
+data.clone_weapon("CrossBow", "MyBow", linked="none")        # only MyBow, links and DualWeapon* tags removed
+data.clone_weapon("CrossBow", "MyBow", linked={"CrossBowOffHand": "MyHand"})   # name a partner yourself
+data.clone_weapon("CrossBow", "MyBow", partners={"CrossBowOffHand": {"item": {"cellCost": 0}}})
+```
+
+* `"clone"` (default) follows every link above outwards (and `item`/`item2` links backwards), recursively,
+  copies each linked item (its `item` row and, if it has one, its `weapon` row) under a derived id and
+  re-points the links of all copies at each other. A cycle (`CrossBow` <-> `CrossBowOffHand`, the
+  three-way snake set, a self link) is copied once. The copied set refers only to itself; the originals
+  are untouched. `plan_clone(db, source, new_id, linked)` returns `{original id: new id}`.
+* Derived ids keep the partner's name relative to the source's: `CrossBow` -> `CrossBowOffHand` with
+  `new_id="MyBow"` gives `MyBowOffHand`; `TickScytheLeft` as `TwinLeft` makes `TwinRight`;
+  cloning `ExplosiveCrossBowOffHand` as `MyHandOffHand` makes `MyHand`; `GoldDigger` as `Miner` makes
+  `MinerEvolved`. A partner whose name shares no such pattern becomes `<new_id>_<partner id>`
+  (`MachetePistol` as `Blade` makes `Blade_Pistol`). A derived id that is taken is an error that says how to
+  name the partner (`linked={"CrossBowOffHand": "SomeFreeId"}`); `None` as a value leaves that partner
+  uncloned and linked to the original.
+* A link you set yourself in `item=` (`item={"commonProps": {"item": "Other"}}`) is left alone; only values
+  still equal to the source's are re-pointed. `partners=` overrides fields of a copied partner's rows,
+  keyed by its original id.
+* `"none"` also removes the `DualWeaponBase`/`DualWeaponOffhand` tags: an item with the tag but no
+  partner would make `createPairedItem` fail on pickup.
+* Lang keys: the copy of a partner shares the original partner's `name`/`gameplayDesc`/`ambiantDesc`
+  keys, like the main weapon does; `dcmod.weapons.define(..., partner_texts=...)` gives partners texts of
+  their own.
+
+**What stays bound to the originals.** A few `tool.weap` classes hard-code ids, so a copy of those
+still reaches an original there, whatever the data says. This is code, not data, and `linked=` cannot
+change it (`dcmod.data.CLASS_LITERALS` lists it; `clone_weapon` logs it at info level, `weapons.define`
+warns):
+
+* `CrossBowOffHand.onExecute` refills the ammo of the weapon whose id is exactly `"CrossBow"`: the
+  copied off-hand does not refill `MyBow` (only a main `CrossBow` equipped next to it). The other three
+  crossbow off-hands, `LanternRanged` and `HardLightGun` use the data link and work.
+* `CombinedTickScythe` (the legendary form of the tick scythes) builds its halves from the items
+  `"TickScytheRight"` / `"TickScytheLeft"`; the copy of the combined scythe is made of the originals' items.
+* `SnakeSwordWeapon` / `SnakeSwordWeaponAlt` swap by `item.clone(false, "SnakeSwordWeaponAlt" / "SnakeSwordWeapon")`
+  and `SnakeSwordSwap` only recognises those two ids as its other weapon: after a swap a copied snake
+  sword turns into the original items.
+* The constructors of `Club` and `ClubBroken` read the legend affixes of the items `"ClubBroken"` /
+  `"Club"` (harmless unless you change those affixes on the copy).
+* `InventItem.getBaseWeaponDPS` special-cases a few original ids for its damage estimate (display only).
+
+The other linked sets (the other three crossbow pairs, `Lantern`, `HardLightSword`, `GoldDigger`,
+`MachetePistol`, `Club` apart from the affix lookup, `FlyingSword`) are fully data driven.
+
+`tools/check_weapons.py` covers all 22: after `linked="clone"` every link of the copied set points inside
+the set and none at an original, the copies equal their sources apart from id and links, the originals do
+not change, the validator reports nothing new; `linked="none"` and an explicit partner name are checked
+too (`-v` prints the planned ids). In the real game (one live run): `define("PairBow", base="CrossBow")`
+gave an item whose `InventItem.createPairedItem()` produced `PairBowOffHand`, and `tool.Weapon.create`
+built a `CrossBow` for the first and a `CrossBowOffHand` for the second (the factories of both derived
+ids, through the real `Weapon.create` hook). Not exercised: using the weapons in a fight (see
+[dcmod-weapons](./dcmod-weapons.md)).
+
+Other limitations:
+
 * The copy shares the source's `name`/`gameplayDesc`/`ambiantDesc` lang keys (and
   icon) unless you override them (`dcmod.weapons.define` does, with `<ID>_NAME` ...).
 * A text key is generated as `<ID upper>_NAME`: the game has no two item ids that

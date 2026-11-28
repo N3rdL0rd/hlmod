@@ -28,7 +28,8 @@ the weapon drops at your feet. It also appears in the game's normal loot
 ```python
 weapons.define(new_id, base, *, name=None, description=None, flavor=None, icon=None,
                item=None, weapon=None, data_from=None, unlocked=True, drops=None,
-               blueprint_from=(), blueprint_rarity="Common") -> Registration
+               blueprint_from=(), blueprint_rarity="Common", linked="clone",
+               partner_texts=None, partner_base=None) -> Registration
 ```
 
 One call does what used to take three: it copies the base weapon's `item` and
@@ -44,9 +45,35 @@ class for the new item id. Everything is undone when your mod unloads.
 | `item`, `weapon` | Field overrides for the copied CastleDB rows (`item={"cellCost": 8}`, `weapon={"strikeChain": [...]}`). Column names are the game's own. |
 | `data_from` | The id whose rows to copy, when `base` is a class and several (or no) ids use it. |
 | `unlocked`, `drops`, `blueprint_from` | How the player gets it, see below. |
+| `linked` | What to do with the weapon's partners: `"clone"` (default), `"keep"`, `"none"` or `{partner: new id}`, see below. |
+| `partner_texts`, `partner_base` | Texts / class for a copied partner, keyed by the partner's original id. |
 
 `base` as an id needs the id -> class table (next section). `base` as a class
 does not, as long as `data_from=` names the rows to copy.
+
+### Weapons that come in sets
+
+Off-hand crossbows, the lantern, the hard-light sword, `GoldDigger` and its evolved form, the snake
+sword and a dozen more are several items linked in `data.cdb` (the full list and how the game
+links them: [`clone_weapon`](./dcmod-data.md#clone_weapon)). `define(..., linked="clone")` (the default)
+copies the whole set under derived ids (`define("MyBow", base="CrossBow")` also makes
+`MyBowOffHand`), points the links of the copies at each other, and registers a factory for every
+copied partner that the game builds through `tool.Weapon.create` with the partner's own class and
+constructor arguments (the evolved form of `GoldDigger` is `GoldDigger(hero, item, True)`).
+Unlocking, `drops=False` and cell cost apply to the partners too; blueprints are for the weapon itself.
+
+```python
+weapons.define("MyBow", base="CrossBow", name="My Bow",
+               partner_texts={"CrossBowOffHand": {"name": "My Reload", "description": "Reloads My Bow."}})
+weapons.define("MyBow", base=MyBowClass, data_from="CrossBow",
+               partner_base={"CrossBowOffHand": MyOffHandClass})    # your own classes for either half
+```
+
+`partner_texts` registers `<NEW_ID>_<PARTNER ID>_NAME` etc.; without it a partner keeps the
+original's texts. `linked="keep"` is the old behaviour (only the weapon is copied, its links still
+name the originals) and `"none"` makes a lone weapon. A handful of game classes hard-code partner ids
+(`CrossBowOffHand`, the snake sword, `CombinedTickScythe`); `define` logs a warning naming those cases,
+see [the list](./dcmod-data.md#linked-weapons).
 
 ### Behaviour: subclass a native weapon
 
@@ -246,8 +273,8 @@ self-driving test mod run through `/tmp/dc-live.sh`:
   clash); `define` data side (defaults, `unlocked=False` with `drops=False` and
   `blueprint_from`, `name`/`description`/`flavor`/`icon`, item overrides, path edits on the
   clone) on `Rapier`, `FastBow`, `ParryShield`, `GoldDiggerEvolved`, including the factory's
-  extra constructor args. Limitation found: linked weapons (off-hands, legendary forms)
-  keep pointing at the original partner, see [`clone_weapon`](./dcmod-data.md#clone_weapon).
+  extra constructor args. Linked weapons (off-hands, legendary forms): `linked="clone"` copies the
+  whole set and re-points it, all 22 checked offline, see [`clone_weapon`](./dcmod-data.md#clone_weapon).
 
 Not verified: a *natural* drop from a chest/mob in a real run (the pool filter above is
 reproduced, not observed; it needs a human run: start a run with the
@@ -256,4 +283,6 @@ and unlocking a `blueprint_from` blueprint at the Collector (data only), a custo
 icon atlas rendering in the inventory (`icon=`), attacking with a re-skinned weapon
 (the base class drives the base's animations and effects), the `/giveweapon`
 console command itself (it calls the verified `weapons.drop`), and any game build
-other than the Steam one above.
+other than the Steam one above. For linked sets: a cloned pair equipped and fired in a fight (only
+`createPairedItem` and `Weapon.create` were run live), and the hard-coded-id cases in
+[`clone_weapon`](./dcmod-data.md#linked-weapons).

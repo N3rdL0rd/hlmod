@@ -62,10 +62,14 @@ def _database():
         {"name": "item", "columns": [col("id", "0"), col("name", "1"), col("cellCost", "3"),
                                      col("droppable", "2"), col("tags", "8"), col("group", "3", opt=True)],
          "lines": [{"id": "Pan", "name": "PAN_NAME", "cellCost": 5, "droppable": True,
-                    "tags": [{"tag": "NeedManualUnlock"}, {"tag": "Ranged"}], "group": 4}],
+                    "tags": [{"tag": "NeedManualUnlock"}, {"tag": "Ranged"}], "group": 4},
+                   {"id": "GoldDigger", "name": "GD", "cellCost": 5, "droppable": True, "group": 4,
+                    "tags": [{"tag": "NeedManualUnlock"}], "commonProps": {"item": "GoldDiggerEvolved"}},
+                   {"id": "GoldDiggerEvolved", "name": "GD", "cellCost": 9, "droppable": False, "group": 4,
+                    "tags": [{"tag": "NeedManualUnlock"}], "commonProps": {"item": "GoldDigger"}}],
          "separators": [0], "props": {"separatorTitles": ["Melee"], "hasGroup": True}},
         {"name": "weapon", "columns": [col("item", "6:item"), col("allowCrouch", "2")],
-         "lines": [{"item": "Pan", "allowCrouch": False}]},
+         "lines": [{"item": "Pan", "allowCrouch": False}, {"item": "GoldDigger", "allowCrouch": False}]},
         {"name": "mob", "columns": [col("id", "0"), col("blueprints", "8")],
          "lines": [{"id": "Zombie", "blueprints": []}]},
     ]})
@@ -99,7 +103,8 @@ class TableTests(unittest.TestCase):
 
 class DefineTests(unittest.TestCase):
     def setUp(self):
-        weapons._table_cache = {"Pan": ["tool.weap.Pan"], "GoldDigger": ["tool.weap.GoldDigger", False]}
+        weapons._table_cache = {"Pan": ["tool.weap.Pan"], "GoldDigger": ["tool.weap.GoldDigger", False],
+                                "GoldDiggerEvolved": ["tool.weap.GoldDigger", True]}
         self.addCleanup(lambda: setattr(weapons, "_table_cache", None))
         self.addCleanup(weapons._factories.clear)
         self.addCleanup(weapons._defined.clear)
@@ -150,6 +155,62 @@ class DefineTests(unittest.TestCase):
     def test_extra_constructor_arguments_come_from_the_table(self):
         weapons.define("Digger2", base="GoldDigger")
         self.assertEqual(weapons._factories["Digger2"][0]("h", "i").args, ("h", "i", False))
+
+    def test_linked_partner_is_cloned_re_pointed_and_gets_its_own_factory_args(self):
+        weapons.define("Miner", base="GoldDigger", drops=False)
+        db = self.apply()
+        self.assertEqual(db["item"].find("Miner")["commonProps"]["item"], "MinerEvolved")
+        evolved = db["item"].find("MinerEvolved")
+        self.assertEqual(evolved["commonProps"]["item"], "Miner")
+        self.assertEqual(evolved["cellCost"], 0)                 # unlocked like the weapon itself
+        self.assertFalse(evolved["droppable"])
+        self.assertNotIn("MinerEvolved", db["weapon"])           # the game has no weapon row for it
+        self.assertEqual(weapons._factories["Miner"][0]("h", "i").args, ("h", "i", False))
+        self.assertEqual(weapons._factories["MinerEvolved"][0]("h", "i").args, ("h", "i", True))
+        self.assertEqual(db["item"].find("GoldDigger")["commonProps"]["item"], "GoldDiggerEvolved")
+
+    def test_partner_texts_register_keys_by_original_partner_id(self):
+        texts = {}
+        lang = types.ModuleType("dcmod_t.lang")
+        lang.add = lambda table, language=None: (texts.update(table), Registration(lambda: None))[1]
+        sys.modules["dcmod_t.lang"] = lang
+        _package.lang = lang
+        self.addCleanup(lambda: sys.modules.pop("dcmod_t.lang", None))
+        weapons.define("Miner", base="GoldDigger", name="Miner",
+                       partner_texts={"GoldDiggerEvolved": {"name": "Rich Miner", "flavor": "Gold."}})
+        db = self.apply()
+        self.assertEqual(texts, {"MINER_NAME": "Miner", "MINER_GOLDDIGGEREVOLVED_NAME": "Rich Miner",
+                                 "MINER_GOLDDIGGEREVOLVED_AMBIANTDESC": "Gold."})
+        self.assertEqual(db["item"].find("MinerEvolved")["name"], "MINER_GOLDDIGGEREVOLVED_NAME")
+        with self.assertRaisesRegex(ValueError, "unknown keys"):
+            weapons.define("Miner2", base="GoldDigger", partner_texts={"GoldDiggerEvolved": {"title": "x"}})
+
+    def test_partner_base_class_and_keep_and_closing(self):
+        registration = weapons.define("Miner", base="GoldDigger", partner_base={"GoldDiggerEvolved": "GoldDiggerEvolved"})
+        self.apply()
+        self.assertIn("MinerEvolved", weapons._factories)
+        registration.close()
+        self.assertNotIn("MinerEvolved", weapons._factories)
+        self.assertEqual(_patches, [])
+        weapons.define("Keeper", base="GoldDigger", linked="keep")
+        db = self.apply()
+        self.assertEqual(db["item"].find("Keeper")["commonProps"]["item"], "GoldDiggerEvolved")
+        self.assertNotIn("KeeperEvolved", weapons._factories)
+        with self.assertRaisesRegex(ValueError, "linked must be"):
+            weapons.define("Bad", base="GoldDigger", linked="both")
+
+    def test_hard_coded_ids_warn(self):
+        db = _database()
+        db["item"].add({"id": "CrossBow", "group": 5, "commonProps": {"item": "CrossBowOffHand"}})
+        db["item"].add({"id": "CrossBowOffHand", "group": 5, "commonProps": {"item": "CrossBow"}})
+        weapons._table_cache["CrossBow"] = ["tool.weap.bow.CrossBow"]
+        weapons._table_cache["CrossBowOffHand"] = ["tool.weap.bow.CrossBowOffHand"]
+        weapons.define("MyBow", base="CrossBow")
+        with self.assertLogs("dcmod.weapons", "WARNING") as logs:
+            for patch in list(_patches):
+                patch(db)
+        self.assertIn('exactly "CrossBow"', logs.output[0])
+        self.assertIn("MyBowOffHand", weapons._factories)
 
     def test_python_subclass_base_uses_the_subclass_and_finds_data_rows(self):
         class Native(_Weapon):
