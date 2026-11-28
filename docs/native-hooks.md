@@ -171,6 +171,13 @@ machine code that crashes some unrelated number of instructions later, which
 is a genuinely miserable thing to debug compared to a `RuntimeError` at the
 call to `hook()`.
 
+## By-reference parameters
+
+A native (or bytecode) function taking a pointer to a caller variable
+(`hl.Ref<T>`) can be hooked: the pointer is lent to the callback as an `HlRef`
+for the duration of the call only, using the same lease mechanism for both
+hook paths. See [By-reference parameters](./mods-hooks-events.md#by-reference-parameters).
+
 ## See also
 
 - [Known issues](./known-issues.md) for the x86-64-only limitation stated as

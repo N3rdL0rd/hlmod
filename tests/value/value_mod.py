@@ -199,10 +199,105 @@ def python_bytes(context):
     return HlBytes.from_bytes(b"\x01\x02\x03")
 
 
-@hook("$ValueFixture.pythonRefChecks", allow_refs=True)
+@hook("$ValueFixture.pythonRefChecks")
 def python_ref_checks(context, value):
     assert isinstance(value, HlRef)
     assert value.value == 81 and reference.value == 81
     value.value = 99
     assert reference.value == 99
     print("PYTHON_REF_CHECKS_OK", flush=True)
+
+
+# --- Stack-backed references: lent to a hook for the duration of the native call ---
+import threading
+
+stale: list = []
+
+
+def expired(proxy):
+    for use in (lambda: proxy.value, lambda: setattr(proxy, "value", proxy.value),
+                lambda: proxy.element_type_index, lambda: call("readRef", proxy)):
+        try:
+            use()
+        except RuntimeError as error:
+            assert "no longer valid" in str(error), error
+        else:
+            raise AssertionError("an expired stack reference must raise RuntimeError")
+
+
+def on_other_thread(proxy):
+    errors = []
+
+    def use():
+        try:
+            proxy.value
+        except RuntimeError as error:
+            errors.append(str(error))
+
+    worker = threading.Thread(target=use)
+    worker.start()
+    worker.join()
+    assert errors and "thread" in errors[0], errors
+
+
+@hook("$ValueFixture.stackInt")
+def stack_int(context, r):
+    assert isinstance(r, HlRef) and r.value == 5
+    on_other_thread(r)
+    assert call("readRef", r) == 5  # forwards the live pointer to another by-reference callee
+    raises(TypeError, call, "echoDynamic", r)  # cannot be stored as a heap Dynamic
+    r.value = 7
+    stale.append(r)
+    context.call_next(r)  # the original doubles the caller's slot through the same pointer
+    assert r.value == 14
+
+
+@hook("$ValueFixture.stackFloat")
+def stack_float(context, r):
+    assert r.value == 1.5
+    r.value = 3.0
+    stale.append(r)
+    context.call_next(10.0)  # a temporary box: the original's write must not reach the caller
+    assert r.value == 3.0
+    box = HlRef.create(inspect_native(r)["type_index"], 20.0)
+    context.call_next(box)  # a heap reference is passed as is and written through
+    assert box.value == 20.5 and r.value == 3.0
+
+
+stack_bool_calls = 0
+
+
+@hook("$ValueFixture.stackBool", safe=False)
+def stack_bool(context, r):
+    global stack_bool_calls
+    stack_bool_calls += 1
+    stale.append(r)
+    if stack_bool_calls == 1:
+        assert r.value is False
+        r.value = True
+        raise ValueError("hook failure with a live stack reference")
+    return context.call_next(r)  # a later call works normally after the failure
+
+
+@hook("$ValueFixture.stackNest")
+def stack_nest(context, depth, r):
+    outer = list(stale_levels)
+    for proxy in outer:
+        assert proxy.value >= 1  # enclosing levels are still inside their call
+    stale_levels.append(r)
+    stale.append(r)
+    try:
+        return context.call_next(depth, r)
+    finally:
+        stale_levels.pop()
+
+
+stale_levels: list = []
+
+
+@hook("$ValueFixture.stackStale")
+def stack_stale(context):
+    assert len(stale) == 1 + 1 + 2 + 3, len(stale)
+    for proxy in stale:
+        expired(proxy)
+    print("PYTHON_STALE_REFS_OK", flush=True)

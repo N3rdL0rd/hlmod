@@ -224,14 +224,24 @@ def verify(context: HookContext[[], None]) -> None:
         pass
     else:
         raise AssertionError("a missing required hook target must still raise")
-    # Optional primitive parameters cannot reach Python; say so up front.
-    from modcore import UnhookableTarget
+    # By-reference parameters are hookable: the hook gets a proxy over the caller's variable.
+    seen: list = []
+
+    def reference_hook(context, r):
+        seen.append(r)
+        assert r.value == 4, r.value
+        r.value = 10
+        return context.call_next(r)
+
+    registration = register_hook(Calculator.bump, reference_hook)
+    assert Calculator.bumped(4) == 11, "hook write must be visible to the callee and the caller"
+    registration.close()
     try:
-        register_hook(Calculator.bump, lambda context, r: context.call_next(r))
-    except UnhookableTarget as error:
-        assert "parameter 0" in str(error), error
+        seen[0].value
+    except RuntimeError as error:
+        assert "no longer valid" in str(error), error
     else:
-        raise AssertionError("hooking a function with a by-reference parameter must raise")
+        raise AssertionError("a stack reference must be invalid after the call")
     register_hook(Calculator.bump, lambda context, r: context.call_next(r), optional=True).close()
     register_hook(Calculator.bump, lambda context, r: context.call_next(r), allow_refs=True).close()
     assert Calculator.bumped(4) == 5, "a skipped optional hook must leave the function alone"

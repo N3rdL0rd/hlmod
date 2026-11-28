@@ -27,8 +27,11 @@ def fake_native() -> types.ModuleType:
 
     native.findex_for_name = findex_for_name
     native.function_type_index = lambda findex: findex
-    native.inspect_native = lambda index: {
-        "arguments": [{"kind": "ref", "name": "x"}] if index == 2 else [{"kind": "i32", "name": "x"}]}
+    # `game.Ref.run` takes a reference to a struct: the one pointee Python cannot represent.
+    native.inspect_native = lambda index: (
+        {"element_type": {"kind": "struct", "name": "S"}} if index == 102 else
+        {"arguments": [{"kind": "ref", "name": "x", "type_index": 102}] if index == 2
+         else [{"kind": "i32", "name": "x"}]})
     native.register_hook = lambda findex, dispatcher: None
     native.unregister_hook = lambda findex, dispatcher: None
     return native

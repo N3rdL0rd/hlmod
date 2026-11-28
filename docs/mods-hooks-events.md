@@ -402,14 +402,48 @@ def no_scores(context): ...
   detail, optional)`) and the REPL's `skipped` command. Unloading or reloading
   a mod drops its records, so a hook that registers on reload leaves the report.
 
-Independently of both flags, `register_hook` refuses a target Python cannot
-receive: a function with an optional/nullable primitive parameter
-(`?x:Int`, `Null<Bool>`, shown as `Ref` in decompiler output) gets that value
-as a pointer into the caller's stack frame, which cannot be passed to Python
-(calling such a function from Python is fine: pass a plain `bool`/`int`/`float`).
-Hooking it raises `UnhookableTarget` naming the parameter, at registration,
-instead of crashing the first time the game calls it. Hook a caller or a
-neighbouring function with plain parameters.
+### By-reference parameters
+
+A parameter declared `hl.Ref<T>` - also how the compiler passes an optional
+primitive such as `?x:Int`, `Null<Bool>` or `x:Int = 5` - is a pointer into
+the *caller's* variable. A hook receives it as an `HlRef` whose `.value`
+reads and writes through that pointer, with the real element type
+(`Int`, `Float`, `Bool`, `Single`, `Int64`, object pointers...), so a hook
+can observe and change the caller's variable:
+
+```python
+@hook(Data.loadFrom)
+def load_from(context, self, path, flag):
+    flag.value = True          # visible to the caller afterwards
+    return context.call_next(self, path, flag)
+```
+
+The reference is only *lent* for the native call: the hook, everything it
+calls, and `call_next`. Once the hooked call returns (or raises, or the
+original throws) the object is dead, and any use - storing it for a
+scheduler callback, a closure, another thread - raises
+`RuntimeError: reference is no longer valid`. It also raises if used from a
+thread other than the one making the call, and it cannot be stored as a
+`Dynamic` or a field; read `.value` instead. Nested and re-entrant calls each
+get their own reference; an enclosing call's reference stays valid inside a
+nested one. A parameter that a caller left `null` (an omitted default)
+arrives as `None`.
+
+`call_next(...)` / `call_original(...)` accept, for such a parameter:
+
+- the same `HlRef` that you received: the caller's own variable is passed on,
+  so writes by the rest of the chain and the original reach the caller;
+- a plain `bool`/`int`/`float` (or `HlRef.create(...)`): a different,
+  temporary variable. The callee sees the value, but its writes stay in the
+  temporary and never reach the caller (set `ref.value` first if the caller
+  should change);
+- `None` for an omitted default.
+
+`register_hook` still raises `UnhookableTarget`, naming the parameter and
+type, for a reference to something with no Python representation (a struct,
+`void`, ...). `allow_refs=` is accepted for compatibility, deprecated and
+ignored. The Python-subclass override path (a Python class overriding a Haxe
+method) does not hand out stack references.
 
 ## Events: decoupled publish/subscribe
 

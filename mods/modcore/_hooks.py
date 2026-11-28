@@ -2,6 +2,7 @@
 
 import logging
 import os
+import warnings
 from dataclasses import dataclass
 from collections.abc import Sequence
 from importlib import import_module
@@ -31,11 +32,13 @@ class HookContext(Generic[P, R]):
     def call_next(self, /, *args: P.args, **kwargs: P.kwargs) -> R:
         if kwargs:
             args = self._positional_args(args, kwargs)
+        args = _box_ref_arguments(self.findex, args)
         return self._continue(lambda: _invoke(self.findex, self._native, self._snapshot, self._index, args))
 
     def call_original(self, /, *args: P.args, **kwargs: P.kwargs) -> R:
         if kwargs:
             args = self._positional_args(args, kwargs)
+        args = _box_ref_arguments(self.findex, args)
         return self._continue(lambda: self._native.call_original(*args))
 
     def _continue(self, run: Callable[[], Any]) -> Any:
@@ -55,6 +58,44 @@ class HookContext(Generic[P, R]):
         bound = self._target_signature.bind(*args, **kwargs)
         bound.apply_defaults()
         return bound.args
+
+
+_ref_parameters: dict[int, tuple[tuple[int, int], ...]] = {}
+
+
+def _reference_parameters(findex: int) -> tuple[tuple[int, int], ...]:
+    """`(position, reference type index)` of each by-reference parameter of `findex`."""
+    cached = _ref_parameters.get(findex)
+    if cached is None:
+        native = import_module("hlmod")
+        try:
+            arguments = native.inspect_native(native.function_type_index(findex))["arguments"]
+        except Exception:
+            arguments = ()  # a native detour or no type info: nothing to box
+        cached = tuple((position, argument["type_index"]) for position, argument in enumerate(arguments)
+                       if argument.get("kind") == "ref" and argument.get("type_index") is not None)
+        _ref_parameters[findex] = cached
+    return cached
+
+
+def _box_ref_arguments(findex: int, args: tuple) -> tuple:
+    """Give a plain value passed for a by-reference parameter a temporary heap box.
+
+    A hook receives such a parameter as a reference object (`HlRef`); passing that
+    object on forwards the caller's own variable, so the callee's writes reach it.
+    A plain value (or `HlRef.create(...)`) is a *different* variable: the rest of the
+    chain and the original see it, but writes they make do not reach the caller."""
+    parameters = _reference_parameters(findex)
+    if not parameters:
+        return args
+    boxed = list(args)
+    for position, type_index in parameters:
+        if position < len(boxed):
+            value = boxed[position]
+            if value is not None and not hasattr(value, "_hlmod_ptr"):
+                from hlvalues import HlRef
+                boxed[position] = HlRef.create(type_index, value)
+    return tuple(boxed)
 
 
 def _invoke(findex: int, native: Any, snapshot: tuple, index: int, args: tuple):
@@ -167,32 +208,32 @@ def format_skipped_report(records: Sequence[SkippedHook]) -> str:
     return "\n".join(lines)
 
 
-def _check_hookable(native: Any, findex: int, allow_refs: bool) -> None:
-    """Refuse targets with by-reference parameters unless the hook opts in.
+# A reference to one of these has no Python representation (no value layout).
+_UNREPRESENTABLE_POINTEES = frozenset({"void", "struct", "packed", "guid", "method"})
 
-    A by-reference parameter (`hl.Ref<T>`, which the compiler also uses for
-    some optional primitives) is a pointer into the *caller's stack frame* in
-    almost every real call, and such a pointer cannot be handed to Python: the
-    dispatcher raises `Stack-backed HL references cannot escape into Python`
-    from inside the game, where no hook can catch it. Only calls that pass a
-    heap-allocated reference work. Failing here, at registration, with the
-    culprit named, is the difference between a clear error at startup and a
-    crash mid-game; `allow_refs=True` is the author asserting every caller
-    passes heap references."""
-    if allow_refs:
-        return
+
+def _check_hookable(native: Any, findex: int) -> None:
+    """Refuse targets with a by-reference parameter whose pointee Python cannot read or write.
+
+    By-reference parameters (`hl.Ref<T>`, also the compiler's encoding of
+    defaulted primitives) arrive in hooks as a scoped `HlRef` over the caller's
+    own variable; only a pointee without a value layout is refused, naming it."""
     try:
-        signature = native.inspect_native(native.function_type_index(findex))
-        arguments = signature["arguments"]
+        arguments = native.inspect_native(native.function_type_index(findex))["arguments"]
     except Exception:
         return  # not a bytecode function (a native detour) or no type info: nothing to check
     for position, argument in enumerate(arguments):
-        if argument.get("kind") == "ref":
+        if argument.get("kind") != "ref":
+            continue
+        try:
+            pointee = native.inspect_native(argument["type_index"])["element_type"]
+        except Exception:
+            continue
+        if pointee.get("kind") in _UNREPRESENTABLE_POINTEES:
             raise UnhookableTarget(
-                f"Cannot hook findex {findex}: parameter {position} is a by-reference value "
-                f"({argument.get('name')}), which callers normally pass as a stack pointer Python "
-                f"cannot receive. Hook a caller or a nearby function with plain parameters, or pass "
-                f"allow_refs=True if every caller supplies a heap reference.")
+                f"Cannot hook findex {findex}: parameter {position} is a by-reference "
+                f"{argument.get('name')} whose element type {pointee.get('name')!r} "
+                f"({pointee.get('kind')}) has no Python representation.")
 
 
 def _strict_hooks() -> bool:
@@ -217,11 +258,19 @@ def register_hook(target, callback: Callable, *, priority: int = 0,
     `call_next` yet, or the result it already got if it had. Exceptions
     thrown by the rest of the chain always propagate.
 
-    `allow_refs=True`: permit a target with `hl.Ref` parameters (refused by
-    default, see `UnhookableTarget`). Use it for hooks that
-    observe or decorate, so a bug in a mod cannot take the game down with it;
-    leave it off when a failed hook must stop the call.
+    By-reference parameters (`hl.Ref<T>`) arrive as an `HlRef` over the
+    caller's variable: `.value` reads and writes through the original pointer.
+    It is valid only while the hooked call is running (including `call_next`);
+    later use raises `RuntimeError`. Forward the same object to `call_next` to
+    pass the caller's variable on; a plain value or another `HlRef` is a
+    separate temporary variable whose writes do not reach the caller. Only a
+    reference to a type with no Python representation raises `UnhookableTarget`.
+
+    `allow_refs` is deprecated and ignored: reference parameters are always hookable.
     """
+    if allow_refs:
+        warnings.warn("allow_refs is deprecated and has no effect; by-reference parameters are always hookable",
+                      DeprecationWarning, stacklevel=2)
     if safe is None:
         safe = not _strict_hooks()
     if not callable(callback):
@@ -233,7 +282,7 @@ def register_hook(target, callback: Callable, *, priority: int = 0,
     try:
         indices = _targets(target, native)
         for findex in indices:
-            _check_hookable(native, findex, allow_refs)
+            _check_hookable(native, findex)
     except (NameError, LookupError, UnhookableTarget) as error:
         if not optional or not (isinstance(target, str) or isinstance(error, UnhookableTarget)):
             raise

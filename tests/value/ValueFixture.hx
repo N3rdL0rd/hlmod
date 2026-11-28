@@ -77,6 +77,50 @@ class ValueFixture {
     static function nullableInt(?count:Int):String { return count == null ? "null" : "int:" + count; }
     static function readRef(value:hl.Ref<Int>):Int { return value.get(); }
 
+    static function stackInt(r:hl.Ref<Int>):Void { r.set(r.get() * 2); }
+    static function stackFloat(r:hl.Ref<Float>):Void { r.set(r.get() + 0.5); }
+    static function stackBool(r:hl.Ref<Bool>):Void { r.set(!r.get()); }
+    static function stackNest(depth:Int, r:hl.Ref<Int>):Void {
+        if (depth > 0) {
+            var inner = r.get() + 100;
+            stackNest(depth - 1, inner);
+            r.set(r.get() + inner);
+        }
+    }
+    static function stackStale():Void {}
+
+    static function stackRefChecks():Void {
+        var number = 5;
+        stackInt(number);
+        check(number == 14, "stack Int hook write/forward not visible: " + number);
+        var number2 = 5;
+        stackInt(number2);
+        check(number2 == 14, "stack Int hook is not repeatable: " + number2);
+
+        var amount = 1.5;
+        stackFloat(amount);
+        check(amount == 3.0, "replaced stack Float must not reach the caller's slot: " + amount);
+        var heap = 1.5;
+        stackFloat(heap);
+        check(heap == 3.0, "stack Float second call: " + heap);
+
+        var flag = false;
+        var raised = false;
+        try { stackBool(flag); } catch (e:Dynamic) { raised = true; }
+        check(raised, "failing unsafe hook must raise into Haxe");
+        check(flag == true, "write before the failure must stay visible");
+        var flag2 = false;
+        stackBool(flag2);
+        check(flag2 == true, "second stack Bool call after a failure: " + flag2);
+
+        var chain = 1;
+        stackNest(2, chain);
+        check(chain == 303, "nested stack references: " + chain);
+
+        stackStale();
+        Sys.println("STACK_REF_CHECKS_OK");
+    }
+
     static function main():Void {
         var record = makeRecord();
         pythonChecks(Payload(42, "native"), record, new ValueChild());
@@ -92,6 +136,7 @@ class ValueFixture {
         check(reference.get() == 99, "Python reference write not visible");
         var fromPython = pythonBytes();
         check(bytesTotal(fromPython, 3) == 6, "Python-allocated bytes not visible in HL");
+        stackRefChecks();
         Sys.println("VALUE_FIXTURE_OK");
     }
 }
