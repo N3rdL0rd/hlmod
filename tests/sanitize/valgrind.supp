@@ -105,3 +105,15 @@
    fun:bcmp
    fun:is_zero
 }
+# HL GC finalizer scan reads recycled block headers
+{
+   hl-internal-gc_call_finalizers-Cond
+   Memcheck:Cond
+   fun:gc_call_finalizers
+}
+# HL GC finalizer scan reads recycled block headers
+{
+   hl-internal-gc_call_finalizers-Value8
+   Memcheck:Value8
+   fun:gc_call_finalizers
+}

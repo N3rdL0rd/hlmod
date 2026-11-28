@@ -30,7 +30,7 @@ def main() -> None:
 
     shutil.rmtree(args.log_dir, ignore_errors=True)
     args.log_dir.mkdir(parents=True)
-    options = [f"--tool={args.tool}", "--error-exitcode=99", "--num-callers=30", "--smc-check=all-non-file",
+    options = [f"--tool={args.tool}", "--error-exitcode=99", "--num-callers=30", "--smc-check=all-non-file", "--fair-sched=yes",
                f"--suppressions={ROOT / 'tests/sanitize/valgrind.supp'}", f"--log-file={args.log_dir}/%p.log"]
     if args.tool == "memcheck":
         options.append("--track-origins=yes")
