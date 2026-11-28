@@ -292,7 +292,8 @@ def _check_patches(project: Project, patch_files: list[tuple[str, Path]], mods_d
     for relative, path in patch_files:
         label = f"{project.mod_id}/{relative}"
         try:
-            spec = fmt.parse(path.read_text(encoding="utf-8"), label, project.mod_id)
+            parse = getattr(fmt, "parse_sections", None) or (lambda *args: (fmt.parse(*args),))
+            sections = parse(path.read_text(encoding="utf-8"), label, project.mod_id)
         except UnicodeDecodeError as error:
             problems.append(f"{label}: not valid UTF-8: {error}")
             continue
@@ -302,9 +303,10 @@ def _check_patches(project: Project, patch_files: list[tuple[str, Path]], mods_d
         except Exception as error:  # edit-step parsing may raise its own error types
             problems.append(f"{label}: {error}")
             continue
-        if spec.id in ids:
-            problems.append(f"{label}: patch id {spec.id!r} is also used by {ids[spec.id]}")
-        ids[spec.id] = label
+        file_id = sections[0].file_id if hasattr(sections[0], "file_id") else sections[0].id
+        if file_id in ids:
+            problems.append(f"{label}: patch id {file_id!r} is also used by {ids[file_id]}")
+        ids[file_id] = label
 
 
 def build_manifest(project: Project, hashes: dict[str, tuple[str, int]]) -> dict[str, Any]:

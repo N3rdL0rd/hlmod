@@ -29,12 +29,13 @@ from typing import Any
 
 from . import cache
 from .discovery import discover
-from .engine import PatchAbort, PatchConfig, PatchResult, PatchValidationError, apply, resolve
-from .format import PatchFormatError, PatchSpec, parse
+from .engine import (PatchAbort, PatchConfig, PatchResult, PatchValidationError, _result, apply, apply_groups,
+                     describe_failures, resolve)
+from .format import PatchFormatError, PatchSpec, parse, parse_sections
 from .symbols import SymbolError, Symbols
 
 __all__ = ["PatchAbort", "PatchConfig", "PatchFormatError", "PatchResult", "PatchSpec", "PatchValidationError",
-           "SymbolError", "Symbols", "applied", "confirm", "parse", "prepare", "report"]
+           "SymbolError", "Symbols", "applied", "confirm", "parse", "parse_sections", "prepare", "report"]
 
 _state: dict[str, Any] = {"report": None, "pending": False}
 
@@ -45,8 +46,20 @@ def report() -> dict[str, Any] | None:
 
 
 def applied(patch_id: str) -> bool:
+    """Whether a patch was applied. A single-target file is addressed by its id; a
+    multi-section file by `<id>` (every section applied) or one section as
+    `<id>#<n>`, `<id>#<name>` or `<id>:<target>`."""
     current = _state["report"]
-    return bool(current) and any(r["id"] == patch_id and r["status"] == "applied" for r in current["results"])
+    if not current:
+        return False
+    results = current["results"]
+    sections = [r for r in results if r["id"] == patch_id or patch_id in r.get("aka", ())
+                or f"{r.get('file') or r['id']}:{r['target']}" == patch_id
+                or (r.get("alias") and f"{r['file']}#{r['alias']}" == patch_id)]
+    if sections:
+        return all(r["status"] == "applied" for r in sections)
+    whole = [r for r in results if (r.get("file") or r["id"]) == patch_id]
+    return bool(whole) and all(r["status"] == "applied" for r in whole)
 
 
 def confirm() -> None:
@@ -115,22 +128,18 @@ def _crashlink_version(crashlink) -> str:
     return "src-" + digest.hexdigest()[:16]
 
 
-def _fail_text(result: PatchResult) -> str:
-    return f"{result.id} ({result.status}): {result.reason}"
-
-
 def _finish(key: str | None, sha: str | None, results: list[PatchResult], path: str, patched: bool,
             cached: bool, problems: list[str]) -> dict[str, Any]:
     report_ = {"key": key, "original_sha256": sha, "patched": patched, "cached": cached, "problems": problems,
                "results": [r.as_dict() for r in results]}
     _state["report"] = report_
-    applied_ids = [r.id for r in results if r.status == "applied"]
+    applied_ids = [r.label for r in results if r.status == "applied"]
     if applied_ids:
         print(f"[hlmod] Bytecode patches{' (cached)' if cached else ''}: applied {', '.join(applied_ids)}", flush=True)
-    bad = [r for r in results if not r.ok]
+    bad = describe_failures(results)
     if bad:
         _banner(["[hlmod] SOME BYTECODE PATCHES WERE NOT APPLIED (the game runs unpatched there):"]
-                + [f"  - {_fail_text(r)}" for r in bad])
+                + [f"  - {entry}" for entry in bad])
     return {"path": path, "original_sha256": sha if patched else None, "abort": None}
 
 
@@ -169,13 +178,14 @@ def _prepare(path: str, mods_dir: str) -> dict[str, Any]:
 
     sha, data = cache.sha256_file(path)
     crashlink = import_crashlink(mods_dir)
-    key = cache.cache_key(sha, [(s.id, _hash(s.raw)) for s in active], config, _crashlink_version(crashlink))
-    ids = [s.id for s in active]
+    # the unit is the FILE: its text covers every section, and a quarantine disables the whole group
+    key = cache.cache_key(sha, sorted({(s.file_id, _hash(s.raw)) for s in active}), config, _crashlink_version(crashlink))
+    ids = list(dict.fromkeys(s.file_id for s in active))
 
     quarantined = cache.is_quarantined(key)
     if quarantined is not None:
-        results += [PatchResult(s.id, s.target, s.mod, "skipped", "quarantined after repeated failed launches: "
-                                + quarantined.get("reason", ""), s.requires == "required") for s in active]
+        results += [_result(s, "skipped", "quarantined after repeated failed launches: " + quarantined.get("reason", ""))
+                    for s in active]
         _banner([f"[hlmod] Bytecode patches are quarantined for this game build: {', '.join(ids)}",
                  f"  {quarantined.get('reason', '')}",
                  "  The game is running unpatched. To retry: python3 tools/hlpatch.py reset (or delete "
@@ -188,12 +198,11 @@ def _prepare(path: str, mods_dir: str) -> dict[str, Any]:
     patched_file = cache.patched_path(key)
     cached = bool(stored) and (patched_file.exists() or not stored.get("patched"))
     if not cached:
-        print(f"[hlmod] Applying {len(active)} bytecode patch(es): {', '.join(ids)}\n"
+        print(f"[hlmod] Applying {len(ids)} bytecode patch(es): {', '.join(ids)}\n"
               "[hlmod] This is a one-time step for this patch set and game build; it can take 15-30 seconds.",
               flush=True)
         started = time.monotonic()
-        code = crashlink.Bytecode.from_bytes(data)
-        applied_results = apply(code, active)
+        code, applied_results = apply_groups(lambda: crashlink.Bytecode.from_bytes(data), active)
         results += applied_results
         _raise_if_required_failed(results)
         patched = any(r.status == "applied" for r in applied_results)
@@ -221,9 +230,9 @@ def _prepare(path: str, mods_dir: str) -> dict[str, Any]:
 
 
 def _raise_if_required_failed(results: list[PatchResult]) -> None:
-    required = [r for r in results if r.required and not r.ok]
-    if required:
-        raise PatchAbort("\n".join(_fail_text(r) for r in required))
+    files = {r.file or r.id for r in results if r.required and not r.ok}
+    if files:
+        raise PatchAbort("\n".join(describe_failures([r for r in results if (r.file or r.id) in files])))
 
 
 def _hash(text: str) -> str:
