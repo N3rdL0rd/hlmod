@@ -92,7 +92,7 @@ Things that pass their tests but were never seen in the real game:
 
 ## 4. Native layer (`hlmod-hl`)
 
-- **More patch kinds.** Patching several functions from one `.hlpatch`, adding new functions,
+- **More patch kinds.** Adding new functions,
   and applying patches to bytecode already in memory (the first launch re-serialises the whole
   file, about 16 s for Dead Cells; later launches use the cache). The pre-launch report is not in the REPL.
 - **Python subclass overrides** still cannot receive stack-backed references.

@@ -5,7 +5,10 @@
     hlpatch.py apply hlboot.dat -o patched.dat     # write a patched copy
     hlpatch.py fingerprint hlboot.dat libs.Delayer.addF --show
     hlpatch.py dump hlboot.dat libs.Delayer.addF   # ops with indices, to write edit patches
-    hlpatch.py reset                               # clear the crash-loop guard
+    hlpatch.py fingerprint hlboot.dat libs.Delayer.addF --emit   # a `=== target:` section skeleton
+    hlpatch.py convert-split f.hlpatch             # multi-section file -> single-target files
+    hlpatch.py merge a.hlpatch b.hlpatch --id my.id -o out.hlpatch
+    hlpatch.py reset                             # clear the crash-loop guard
 
 Run from a checkout (uses `mods/` and the vendored crashlink) or point
 `--mods` at a game's mods directory.

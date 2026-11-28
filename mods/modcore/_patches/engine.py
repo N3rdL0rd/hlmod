@@ -6,7 +6,7 @@ import difflib
 import re
 import textwrap
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 from . import edits
 from .format import PatchSpec
@@ -40,6 +40,10 @@ class PatchResult:
     fingerprint: str | None = None
     diff: str = ""  # edit patches, when asked for: unified diff of the function's ops
     suggest: str = ""  # edit patches without expect-ops: the header line to add
+    file: str = ""  # patch id of the file this section belongs to (== id for single-target files)
+    alias: str = ""  # the section's `name:`
+    atomic: bool = False  # the section belongs to an all-or-nothing file
+    aka: list[str] = field(default_factory=list)  # former ids that still name this section
 
     def as_dict(self) -> dict[str, Any]:
         return dict(self.__dict__)
@@ -48,9 +52,18 @@ class PatchResult:
     def ok(self) -> bool:
         return self.status in ("applied", "disabled", "superseded")
 
+    @property
+    def label(self) -> str:
+        return f"{self.file}#{self.alias}" if self.alias and self.file else self.id
+
 
 def _result(spec: PatchSpec, status: str, reason: str = "", fingerprint: str | None = None) -> PatchResult:
-    return PatchResult(spec.id, spec.target, spec.mod, status, reason, spec.requires == "required", fingerprint)
+    return PatchResult(spec.id, spec.target, spec.mod, status, reason, spec.requires == "required", fingerprint,
+                       file=spec.file_id, alias=spec.alias, atomic=spec.multi and spec.atomic, aka=list(spec.aka))
+
+
+def _matches(spec: PatchSpec, name: str) -> bool:
+    return name in spec.names
 
 
 def resolve(specs: list[PatchSpec], config: PatchConfig) -> tuple[list[PatchSpec], list[PatchResult]]:
@@ -61,28 +74,33 @@ def resolve(specs: list[PatchSpec], config: PatchConfig) -> tuple[list[PatchSpec
         [patches]
         disable = ["some.patch.id"]
         prefer  = { "libs.Delayer.addF" = "my_mod.delayer" }
-    """
+
+    Sections of a multi-section file are addressed as `<id>#<n>`, `<id>#<name>`
+    or `<id>:<target>` (the bare file id names all of them). A conflict, failure
+    or preference that removes one section of an `atomic` file rejects the
+    whole file, except that `disable`, `supersedes` and `prefer` are the
+    user's/author's explicit choice and just take that section out of the group."""
     results: dict[str, PatchResult] = {}
     active: list[PatchSpec] = []
-    seen: dict[str, PatchSpec] = {}
+    seen: dict[str, tuple[str, set[int]]] = {}  # file id -> (source, section numbers seen)
 
-    for spec in sorted(specs, key=lambda item: item.id):
-        if spec.id in seen:
+    for spec in sorted(specs, key=lambda item: (item.file_id, item.index)):
+        first_source, numbers = seen.setdefault(spec.file_id, (spec.source, set()))
+        if first_source != spec.source or spec.index in numbers:
             results[f"{spec.id}@{spec.source}"] = _result(
-                spec, "failed", f"duplicate patch id {spec.id!r}; also defined in {seen[spec.id].source}")
+                spec, "failed", f"duplicate patch id {spec.file_id!r}; also defined in {first_source}")
             continue
-        seen[spec.id] = spec
-        if spec.id in config.disable:
+        numbers.add(spec.index)
+        if any(name in config.disable for name in spec.names):
             results[spec.id] = _result(spec, "disabled", "disabled in hlmod.toml [patches].disable")
         else:
             active.append(spec)
 
-    ids = {spec.id for spec in active}
     for spec in list(active):
         for other in spec.supersedes:
-            if other in ids and other != spec.id:
-                loser = next(item for item in active if item.id == other)
-                results[loser.id] = _result(loser, "superseded", f"superseded by {spec.id}")
+            for loser in active:
+                if loser.file_id != spec.file_id and _matches(loser, other):
+                    results[loser.id] = _result(loser, "superseded", f"superseded by {spec.label if not spec.multi else spec.file_id}")
     active = [spec for spec in active if spec.id not in results]
 
     by_target: dict[str, list[PatchSpec]] = {}
@@ -94,23 +112,68 @@ def resolve(specs: list[PatchSpec], config: PatchConfig) -> tuple[list[PatchSpec
             survivors.extend(group)
             continue
         preferred = config.prefer.get(target)
-        winner = next((spec for spec in group if spec.id == preferred), None)
+        winner = next((spec for spec in group if preferred is not None and _matches(spec, preferred)), None)
         if winner is not None:
             survivors.append(winner)
             for spec in group:
                 if spec is not winner:
-                    results[spec.id] = _result(spec, "superseded", f"hlmod.toml prefers {winner.id} for {target}")
+                    results[spec.id] = _result(spec, "superseded", f"hlmod.toml prefers {preferred} for {target}")
             continue
         if all(spec.mode == "edit" for spec in group):
             survivors.extend(group)  # overlapping regions are decided when they are applied
             continue
-        names = ", ".join(f"{spec.id} ({spec.mod or spec.source})" for spec in group)
+        names = ", ".join(f"{spec.label} ({spec.mod or spec.source})" for spec in group)
         message = (f"{len(group)} patches rewrite {target}: {names}. Neither is applied. Resolve it by adding "
                    f"`supersedes: [id]` to one patch, or in hlmod.toml: [patches] prefer = {{ \"{target}\" = \"<id>\" }} "
                    f"(or disable one with [patches] disable = [\"<id>\"]).")
         for spec in group:
             results[spec.id] = _result(spec, "conflict", message)
+
+    survivors = _reject_atomic(survivors, results, specs)
     return survivors, list(results.values())
+
+
+def _reject_atomic(survivors: list[PatchSpec], results: dict[str, PatchResult], specs: list[PatchSpec]) -> list[PatchSpec]:
+    """An atomic file with a conflicting section applies nothing."""
+    broken = {}
+    for spec in specs:
+        result = results.get(spec.id)
+        if spec.multi and spec.atomic and result is not None and result.status in ("conflict", "failed"):
+            broken.setdefault(spec.file_id, spec)
+    if not broken:
+        return survivors
+    kept = []
+    for spec in survivors:
+        if spec.file_id in broken:
+            culprit = broken[spec.file_id]
+            results[spec.id] = _result(spec, "skipped", f"not applied: {spec.file_id} is atomic and {culprit.label} "
+                                       f"({culprit.target}) was rejected: {results[culprit.id].reason}")
+        else:
+            kept.append(spec)
+    return kept
+
+
+def describe_failures(results: list[PatchResult]) -> list[str]:
+    """One entry per failing patch file; a multi-section file gets ONE entry
+    that explains every failing section."""
+    entries: list[str] = []
+    files: dict[str, list[PatchResult]] = {}
+    for result in results:
+        if result.ok:
+            continue
+        if result.file and result.file != result.id:
+            files.setdefault(result.file, []).append(result)
+        else:
+            entries.append(f"{result.id} ({result.status}): {result.reason}")
+    for file_id, group in files.items():
+        root = [r for r in group if r.status in ("failed", "conflict")]
+        lines = [f"{file_id} ({'atomic: NO section applied' if group[0].atomic else 'some sections not applied'}):"]
+        lines += [f"    {r.label} ({r.target}) {r.status}: {r.reason}" for r in (root or group)]
+        skipped = [r for r in group if r not in root]
+        if skipped and root:
+            lines.append("    not applied because of that: " + ", ".join(f"{r.label} ({r.target})" for r in skipped))
+        entries.append("\n".join(lines))
+    return entries
 
 
 _ERROR_LINE = re.compile(r"line (\d+)")
@@ -255,7 +318,7 @@ def _apply_edit_group(code: Any, symbols: Symbols, group: list[PatchSpec], diffs
        one patch that assembles badly never takes the others down."""
     from crashlink.asm import edit_function, function_to_hlasm
 
-    ordered = sorted(group, key=lambda spec: (spec.priority, spec.id))
+    ordered = sorted(group, key=lambda spec: (spec.priority, spec.file_id, spec.index, spec.id))
     target = ordered[0].target
     try:
         findex = symbols.function(target)
@@ -408,3 +471,42 @@ def apply(code: Any, specs: list[PatchSpec], diffs: bool = False) -> list[PatchR
         raise PatchValidationError("the patched bytecode failed validation: "
                                    + ", ".join(r.id for r in results if r.status == "applied"))
     return results
+
+
+def apply_groups(load: Callable[[], Any], specs: list[PatchSpec], diffs: bool = False) -> tuple[Any, list[PatchResult]]:
+    """`apply` with all-or-nothing files: returns the patched bytecode (from `load()`,
+    a fresh unpatched copy each call) and every patch's result.
+
+    When a section of an `atomic` multi-section file fails (or its edit regions
+    conflict with another patch), nothing of that file may stay applied, so the
+    bytecode is reloaded and patched again without the file; its sections that
+    had applied are reported as `skipped`. Patches that were already rejected
+    (conflicts, failures) stay rejected: the second pass only re-applies what
+    applied in the first."""
+    remaining = list(specs)
+    settled: list[PatchResult] = []
+    while True:
+        code = load()
+        results = apply(code, remaining, diffs)
+        by_id = {result.id: result for result in results}
+        broken: dict[str, PatchResult] = {}
+        for spec in remaining:
+            result = by_id[spec.id]
+            if spec.multi and spec.atomic and result.status in ("failed", "conflict"):
+                broken.setdefault(spec.file_id, result)
+        if not broken:
+            return code, settled + results
+        kept: list[PatchSpec] = []
+        for spec in remaining:
+            result = by_id[spec.id]
+            if result.status != "applied":
+                settled.append(result)
+            elif spec.file_id in broken:
+                culprit = broken[spec.file_id]
+                settled.append(_result(spec, "skipped", f"not applied: {spec.file_id} is atomic and {culprit.label} "
+                                       f"({culprit.target}) {culprit.status}: {culprit.reason}", result.fingerprint))
+            else:
+                kept.append(spec)
+        remaining = kept
+        if not remaining:
+            return load(), settled

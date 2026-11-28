@@ -6,7 +6,7 @@ import ast
 import os
 from pathlib import Path
 
-from .format import PatchFormatError, PatchSpec, load
+from .format import PatchFormatError, PatchSpec, load_sections
 
 
 def _mod_info(path: Path) -> dict:
@@ -51,7 +51,7 @@ def discover(mods_dir: str) -> tuple[list[PatchSpec], list[str]]:
             mod_id = str(info.get("id", entry.name))
             for path in sorted((entry / "patches").glob("*.hlpatch")):
                 try:
-                    specs.append(load(path, mod_id))
+                    specs.extend(load_sections(path, mod_id))
                 except PatchFormatError as error:
                     problems.append(str(error))
     return specs, problems
