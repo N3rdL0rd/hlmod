@@ -174,7 +174,7 @@ def make_converter(annotation: Any) -> Converter:
     if annotation is inspect.Parameter.empty or annotation is Any or annotation is str:
         return Converter("str", str)
     if annotation is bool:
-        return Converter("bool", _convert_bool, ("true", "false"))
+        return Converter("true|false", _convert_bool, ("true", "false"))
     if annotation is int:
         return Converter("int", _convert_int)
     if annotation is float:

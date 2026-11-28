@@ -86,6 +86,12 @@ class ParseTests(unittest.TestCase):
         with self.assertRaisesRegex(ArgError, "count: 'abc' is not an integer"):
             run(f, "abc")
 
+    def test_positional_bool_usage_is_not_a_flag(self):
+        def f(item: str, loud: bool = False): ...
+        usage = Spec.from_function("f", f).usage()
+        self.assertIn("[loud:true|false=False]", usage)
+        self.assertNotIn("--loud", usage)
+
     def test_bool_words(self):
         def f(a: bool, b: bool, c: bool, d: bool): ...
 

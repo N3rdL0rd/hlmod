@@ -47,7 +47,7 @@ console; the game never sees it.
 | Parameter | Typed as |
 |---|---|
 | `name: str`, `n: int`, `x: float` | a word. `int` also accepts `0x1F`. |
-| `flag: bool` (positional) | `true/false`, `yes/no`, `on/off`, `1/0`. |
+| `flag: bool` (positional) | `true/false`, `yes/no`, `on/off`, `1/0`; shown in usage as `<flag:true\|false>`, so it is not mistaken for a `--flag`. Declare it keyword-only (`*, flag: bool = False`) to get `--flag`. |
 | `mode: MyEnum` | a member name (case-insensitive; `-` and `_` are equal) or its value. |
 | `kind: Literal["a", "b"]` | one of the listed values. |
 | `x: Optional[int] = None` | as `int`, or `none`/`null` for `None`. |
