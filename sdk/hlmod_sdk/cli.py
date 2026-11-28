@@ -15,6 +15,7 @@ from .installer import (
     default_build_types,
     install,
 )
+from . import finder
 from .registry import find_install, list_installs
 from .scaffold import scaffold
 
@@ -135,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
     new_parser.add_argument("--install", help="Target install: index from `list`, exact path, or a path substring")
     new_parser.add_argument("--dir", type=Path, default=None, help="Output directory (default: ./<name>)")
     new_parser.set_defaults(func=cmd_new)
+
+    finder.add_arguments(subparsers)
 
     args = parser.parse_args(argv)
     return args.func(args)

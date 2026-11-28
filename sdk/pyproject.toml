@@ -1,7 +1,7 @@
 [project]
 name = "hlmod-sdk"
 version = "0.1.0"
-description = "Install hlmod, discover registered installs, and scaffold mod projects for them."
+description = "Install hlmod, discover registered installs, scaffold mod projects, and search a game's bytecode for what to hook."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
