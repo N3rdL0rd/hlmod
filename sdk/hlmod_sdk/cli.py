@@ -16,7 +16,8 @@ from .installer import (
     install,
 )
 from .registry import find_install, list_installs
-from .scaffold import scaffold
+from . import modcmd
+from .scaffold import DEFAULT_TEMPLATE, TEMPLATE_HELP, scaffold
 
 
 def cmd_install(args: argparse.Namespace) -> int:
@@ -102,7 +103,7 @@ def cmd_new(args: argparse.Namespace) -> int:
         print(f"error: {output_dir} already exists", file=sys.stderr)
         return 1
     try:
-        written = scaffold(args.name, target, output_dir)
+        written = scaffold(args.name, target, output_dir, args.template)
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
@@ -134,7 +135,12 @@ def main(argv: list[str] | None = None) -> int:
     new_parser.add_argument("name", help="Mod name/id")
     new_parser.add_argument("--install", help="Target install: index from `list`, exact path, or a path substring")
     new_parser.add_argument("--dir", type=Path, default=None, help="Output directory (default: ./<name>)")
+    new_parser.add_argument("--template", default=DEFAULT_TEMPLATE, metavar="NAME",
+                            help="Project template: " + "; ".join(f"{name} = {text}" for name, text in TEMPLATE_HELP.items())
+                            + f" (default: {DEFAULT_TEMPLATE})")
     new_parser.set_defaults(func=cmd_new)
+
+    modcmd.register(subparsers)
 
     args = parser.parse_args(argv)
     return args.func(args)
