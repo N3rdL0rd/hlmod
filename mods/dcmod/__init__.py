@@ -8,7 +8,7 @@ MOD_INFO = {
 }
 
 from modcore import load_all_stubs, scheduler
-from . import assets, builds, console, data, events, hooks, hooks_content, hooks_events, hooks_menu, lang, menu, saves, weapons
+from . import assets, builds, console, data, events, hooks, hooks_content, hooks_events, hooks_menu, keys, lang, menu, saves, weapons
 from .settings import settings as settings
 from .util import *
 

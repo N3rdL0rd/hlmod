@@ -64,8 +64,13 @@ Things that pass their tests but were never seen in the real game:
 - **Debug commands.** `game <seed>` does not work (it needs a non-null `options.debug`, which
   dcmod deliberately leaves null). Runs using them can still unlock achievements and send run
   stats; the game has no cheat flag, so a dcmod-side marker would be needed.
-- **Options widgets.** No free text or number typing (the game has no such options widget);
-  `addRadioWidget`/`addRadioLangWidget` single-choice rows and keybind rows are not exposed.
+- **Options widgets.** No free text or number typing (the game has no such options widget).
+  `menu.radio` (single-choice rows from `addRadioWidget`; `addRadioLangWidget` is hard-wired
+  to the language and not usable) and `menu.keybind` (a mod's own actions, saved per mod in
+  `modcore.storage`, read with `dcmod.keys`) exist. The game's keyboard/gamepad rows cannot
+  take a mod action (fixed 38-action index into `BindingProfiles`), so the keybind row is a
+  simple widget with its own capture: no modifier combinations, one key and one pad button
+  per action, pad buttons shown as numbers, and not yet played through in a real game.
 - **Saves.** Mod slot data does not follow Steam Cloud (dcmod warns once). A design exists in
   `reports/cloud-sync-design.md` (opt-in `saves.sync(...)`, one bundle per slot written through
   the game's own `File.saveBytes`); it is not implemented.

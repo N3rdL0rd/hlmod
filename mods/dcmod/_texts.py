@@ -1,4 +1,4 @@
-"""dcmod's own user-visible strings, in English and French.
+"""dcmod's own user-visible strings, in English, French and German.
 
 `T(name)` is the lazy reference used by `dcmod.menu` / `dcmod.console`; the
 English text here is both its default and the `en` table. Settings pages are
@@ -31,6 +31,14 @@ EN: dict[str, str] = {
     "CONSOLE_ERR_NEEDS_VALUE": "{option} needs a value ({type})",
     "CONSOLE_ERR_MISSING": "missing {names}",
     "CONSOLE_ERR_TOO_MANY": "too many arguments (takes {takes}, got {got}; unexpected: {extra})",
+    "KEY_UNBOUND": "not bound",
+    "KEY_CODE": "Key {code}",
+    "KEY_PAD_BUTTON": "Button {code}",
+    "KEY_SUB_KEYBOARD": "Keyboard: {binding}",
+    "KEY_SUB_GAMEPAD": "Gamepad: {binding}",
+    "KEY_ALSO": "{binding} (also: {names})",
+    "KEY_PRESS_KEY": "Press a key... (Esc cancels, Backspace clears)",
+    "KEY_PRESS_BUTTON": "Press a button... (Esc cancels)",
 }
 
 # Machine-assisted, needs review by a native speaker.
@@ -70,7 +78,28 @@ FR: dict[str, str] = {
     "DCMOD_SETTING_GAME_DEBUG_COMMANDS_DOC": "Ajoute les commandes de debug du jeu à la console (`goto`, `gold`, `cells`, `tiers`, ...). Elles modifient les parties et les sauvegardes ; l'envoi des scores est bloqué tant que ce réglage est actif. Lu au démarrage.",
     "DCMOD_SETTING_MIRROR_LOGS_TO_CONSOLE": "Copier les journaux dans la console",
     "DCMOD_SETTING_MIRROR_LOGS_TO_CONSOLE_DOC": "Copie les journaux `hlmod.*` dans la console de debug du jeu.",
+    "KEY_UNBOUND": "non assignée",
+    "KEY_CODE": "Touche {code}",
+    "KEY_PAD_BUTTON": "Bouton {code}",
+    "KEY_SUB_KEYBOARD": "Clavier : {binding}",
+    "KEY_SUB_GAMEPAD": "Manette : {binding}",
+    "KEY_ALSO": "{binding} (aussi : {names})",
+    "KEY_PRESS_KEY": "Appuyez sur une touche... (Échap annule, Retour arrière efface)",
+    "KEY_PRESS_BUTTON": "Appuyez sur un bouton... (Échap annule)",
 }
+
+# Machine-assisted, needs review by a native speaker. Only the key-binding texts are translated so far.
+DE: dict[str, str] = {
+    "KEY_UNBOUND": "nicht belegt",
+    "KEY_CODE": "Taste {code}",
+    "KEY_PAD_BUTTON": "Knopf {code}",
+    "KEY_SUB_KEYBOARD": "Tastatur: {binding}",
+    "KEY_SUB_GAMEPAD": "Controller: {binding}",
+    "KEY_ALSO": "{binding} (auch: {names})",
+    "KEY_PRESS_KEY": "Taste drücken... (Esc bricht ab, Rücktaste löscht)",
+    "KEY_PRESS_BUTTON": "Knopf drücken... (Esc bricht ab)",
+}
+
 
 
 def T(name: str, **params: Any) -> lang.LazyText:
@@ -80,3 +109,4 @@ def T(name: str, **params: Any) -> lang.LazyText:
 
 lang.add(EN, "en")
 lang.add(FR, "fr")
+lang.add(DE, "de")

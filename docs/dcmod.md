@@ -114,11 +114,11 @@ The id also needs `item` and `weapon` rows - `data.clone_weapon` makes them.
 
 More: [data and language](./dcmod-data.md) (path edits, validation, `.po`/`.mo`, Steam Cloud).
 
-## Options menu (`dcmod.menu`)
+## Options menu (`dcmod.menu`) and key bindings (`dcmod.keys`)
 
-`menu.button`, `menu.toggle`, mod pages under Options > Mods, pause-menu buttons and
-dcmod's own settings page: see [dcmod menu](./dcmod-menu.md). There is no `slider`
-(the game's widget takes more arguments than hlmod can pass in one call).
+Toggles, buttons, sliders, selectors, single-choice lists, colour rows, rebindable keys
+for a mod's own actions, mod pages under Options > Mods, pause-menu buttons and
+dcmod's own settings page: see [dcmod menu](./dcmod-menu.md).
 
 ## Console commands (`dcmod.console`)
 
