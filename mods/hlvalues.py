@@ -123,8 +123,9 @@ class HlRef(Generic[T]):
     """A live, heap-backed HL reference with its actual element type.
 
     Creation requires a reference (HREF) type index, not an inferred Python
-    type. Stack-backed native borrows are rejected: retaining them past the
-    native call would otherwise allow access to expired stack storage.
+    type. A by-reference hook parameter arrives as an `HlRef` over the
+    caller's stack slot, lent for the hooked call only: after it returns,
+    or from another thread, every use raises `RuntimeError`.
 
     Calls do not need one for a defaulted primitive parameter (`x:Int = 5`):
     a plain `bool`/`int`/`float` or `None` is boxed automatically. A true
