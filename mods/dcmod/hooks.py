@@ -6,7 +6,7 @@ from stubs import ui
 from stubs import h2d
 from stubs.pr import Game, TitleScreen
 from stubs.ui import NewsPanel
-from . import builds, console, events, globals, lang, menu, saves, weapons
+from . import builds, console, debug, events, globals, lang, menu, saves, weapons
 from .settings import settings
 from .util import log
 
@@ -17,7 +17,7 @@ _SAVE_FILE = re.compile(r"user_(\d+)\.dat$")
 def hook_console_ctor(self: HookContext[[ui.Console], None], this: ui.Console) -> None:
     globals.CONSOLE = this
     self.call_next(this)
-    this.activateDebug()
+    debug.activate(this, settings, log)
     log("Console initialized!")
     events.console_ready.emit(this)
 
@@ -247,7 +247,7 @@ def hook_options_show_main(context: HookContext[[Any], None], this: Any) -> None
 # -- quality of life --
 
 def _skip_score_submission(context: HookContext[[], bool]) -> bool:
-    return False if settings.block_score_submission else context.call_next()
+    return False if debug.score_submission_blocked(settings) else context.call_next()
 
 
 def _hide_logo(context: HookContext[[Any], None], this: Any) -> None:

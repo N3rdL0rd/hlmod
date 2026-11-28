@@ -94,6 +94,54 @@ line becomes one argument and the console says so.
 Both are implemented on top of the dispatch hook on `h2d.Console`; see "How it
 works" for why the game's own `addCommand` is not used.
 
+## The game's own debug commands
+
+The game registers only `cls`, `gpu`, `pad`, `memorydump`, `toggleUI`, `flags`,
+`inv`, `gif`, `market`, `version`, `rtprofile`, `steam` and `lockItem` by default.
+Its cheat commands are added by `ui.Console.activateDebug()`, which the game calls
+only when its private `Options.debug` field is non-null. That field is always
+reset to null on load, and setting it would also skip the title screen, disable
+the autosave on level change, change starting equipment and show a debug HUD, so
+dcmod calls `activateDebug()` itself instead.
+
+Set `game_debug_commands = true` in the `[dcmod]` table of `hlmod.toml` (or the
+"Game debug commands" row of the dcmod options page) and restart: the commands
+below are registered through the game's own `addCommand`, so they appear in the
+game's `/help` and complete with <kbd>Tab</kbd> like any other. Default **off**.
+
+Caveats:
+
+- The commands change real run and save state. The game keeps no "cheated" marker:
+  achievements and the run statistics sent to the game's server are **not**
+  gated on them (only the game's own mods, training and custom games are). While
+  the setting is on, `block_score_submission` is forced on (a warning is printed
+  at startup), so no leaderboard score is sent; the other two are your risk.
+- `game <seed>` writes `Options.debug.seed`, which stays null, so it fails with a
+  null access (printed by the console); use the title screen instead.
+
+| Command (aliases) | Does |
+|---|---|
+| `save` | Save |
+| `load` | Load |
+| `goto <cx> <cy>` | Set hero position |
+| `gold [n]` | Add hero money (default 10000000) |
+| `debt [n]` | Add hero debt |
+| `cells [n]` (`c`, `cell`) | Add cells (default 500) |
+| `game [seed]` | Starts a game with a specific seed (needs `Options.debug`; fails, see above) |
+| `resetBuild` (`rb`) | Reset tiers/itemLevels/affixes |
+| `tiers <b> [t] [s]` (`t`, `tier`) | Set hero tiers |
+| `chkTier` (`ct`, `ctier`) | Test tiers |
+| `perk` (`perks`, `p`) | Open perk menu |
+| `ilevel <v>` (`il`, `ilvl`) | Set equipment levels |
+| `life [v]` | Set hero life |
+| `curse [v]` | Add curse to hero |
+| `tourist` | Hero cannot be target |
+| `btts` | Back to title screen |
+| `resetTutorial` | Resets the tutorial |
+| `testCooldown <n> <t>` (`testCd`) | Test x numbers of cooldowns at the same time |
+| `anim <n> [s] [dur]` | Play a hero animation |
+| `toggleAllCursedLevels` | All next levels will be cursed |
+
 ## Mirroring logs into the console
 
 Set `mirror_logs_to_console = true` in the `[dcmod]` table of `hlmod.toml` (default

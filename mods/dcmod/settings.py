@@ -94,6 +94,9 @@ class Settings:
     skip_logos = _Setting(True, "Skip the studio logo splash screens at startup.")
     block_score_submission = _Setting(True, "Never submit scores to the online leaderboards "
                                       "(modded runs would pollute them).")
+    game_debug_commands = _Setting(False, "Register the game's own debug commands in the console "
+                                   "(`goto`, `gold`, `cells`, `tiers`, ...). They alter runs and saves; "
+                                   "score submission is blocked while this is on. Read at startup.")
     mirror_logs_to_console = _Setting(False, "Mirror the `hlmod.*` loggers (`modcore.get_logger()`) "
                                       "into the in-game debug console.")
 

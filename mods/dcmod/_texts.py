@@ -66,6 +66,8 @@ FR: dict[str, str] = {
     "DCMOD_SETTING_SKIP_LOGOS_DOC": "Passe les écrans de logos des studios au démarrage.",
     "DCMOD_SETTING_BLOCK_SCORE_SUBMISSION": "Bloquer l'envoi des scores",
     "DCMOD_SETTING_BLOCK_SCORE_SUBMISSION_DOC": "N'envoie jamais de scores aux classements en ligne (les parties moddées les fausseraient).",
+    "DCMOD_SETTING_GAME_DEBUG_COMMANDS": "Commandes de debug du jeu",
+    "DCMOD_SETTING_GAME_DEBUG_COMMANDS_DOC": "Ajoute les commandes de debug du jeu à la console (`goto`, `gold`, `cells`, `tiers`, ...). Elles modifient les parties et les sauvegardes ; l'envoi des scores est bloqué tant que ce réglage est actif. Lu au démarrage.",
     "DCMOD_SETTING_MIRROR_LOGS_TO_CONSOLE": "Copier les journaux dans la console",
     "DCMOD_SETTING_MIRROR_LOGS_TO_CONSOLE_DOC": "Copie les journaux `hlmod.*` dans la console de debug du jeu.",
 }

@@ -137,7 +137,8 @@ changes the functions they target.
 ## Settings
 
 Stored in `hlmod.toml` under `[dcmod]`: `remove_news`, `hide_controller_warning`,
-`skip_logos`, `block_score_submission`, `ingame_logs`, `custom_build_text`,
+`skip_logos`, `block_score_submission`, `game_debug_commands` (off; the game's own
+[debug commands](./dcmod-console.md#the-games-own-debug-commands), forces score blocking), `ingame_logs`, `custom_build_text`,
 `log_color` (a colour row on the dcmod options page) and `predictable_stamp`. `predictable_stamp` is **off** by default:
 its fixed value belongs to a single game build, and on any other the game
 rejects its own `res.pak`; dcmod ignores it on builds not verified for it. See

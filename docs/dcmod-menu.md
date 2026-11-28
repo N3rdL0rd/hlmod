@@ -130,7 +130,7 @@ out.
 
 dcmod's own page ("dcmod") is made this way. It lists its boolean settings
 (`ingame_logs`, `custom_build_text`, `remove_news`, `hide_controller_warning`,
-`skip_logos`, `block_score_submission`) and the colour of mods' debug messages
+`skip_logos`, `block_score_submission`, `game_debug_commands`) and the colour of mods' debug messages
 (`log_color`), and deliberately **omits `predictable_stamp`** (on the wrong game
 build the game rejects its own `res.pak` and cannot start). Some settings are
 read at startup, so a change may only apply after a restart.
