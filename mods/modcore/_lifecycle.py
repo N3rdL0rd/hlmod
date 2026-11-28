@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 import logging
 from importlib import import_module, invalidate_caches
 import sys
@@ -19,17 +20,40 @@ class ModError(RuntimeError):
 
 
 class Mod:
-    def __init__(self, mod_id: str, module_name: str, dependencies: tuple[str, ...] = ()):
+    def __init__(
+        self,
+        mod_id: str,
+        module_name: str,
+        dependencies: tuple[str, ...] = (),
+        version: str | None = None,
+        requirements: tuple[str, ...] = (),
+        resolved: dict[str, str | None] | None = None,
+    ):
         self.id = mod_id
         self.module_name = module_name
-        self.dependencies = dependencies
+        self.dependencies = dependencies  # ids this mod loads after (optional ones only when present)
+        self.version = version  # MOD_INFO["version"], if any
+        self.requirements = requirements  # the raw MOD_INFO["dependencies"] entries
+        self.resolved = dict(resolved or {})  # dependency id -> the version it resolved to (None: unversioned)
         self.module: ModuleType | None = None
         self.state = "loading"
         self._registrations: list[Registration] = []
 
 
+@dataclass(frozen=True, slots=True)
+class SkippedMod:
+    """A mod that was found but not loaded because its requirements are unmet."""
+
+    id: str | None  # None: the manifest could not be read
+    module_name: str
+    version: str | None
+    reasons: tuple[str, ...]
+    requires_skipped: tuple[str, ...] = ()  # skipped mods this one needed
+
+
 _current: ContextVar[Mod | None] = ContextVar("modcore_owner", default=None)
 _mods: dict[str, Mod] = {}
+_skipped_mods: list[SkippedMod] = []
 _finished = False
 _shutting_down = False
 _shutdown_complete = False
@@ -108,7 +132,38 @@ def _remove_namespace(module_name: str) -> None:
                 delattr(parent, child_name)
 
 
-def load_mod(mod_id: str, module_name: str, dependencies=()) -> Mod:
+def mods() -> tuple[Mod, ...]:
+    """Mods currently loaded or loading, in load order."""
+    return tuple(_mods.values())
+
+
+def skipped_mods() -> tuple[SkippedMod, ...]:
+    """Mods found at startup but not loaded, with the reasons."""
+    return tuple(_skipped_mods)
+
+
+def record_skipped_mods(entries) -> None:
+    """Called by the native loader with the resolver's `skipped` list."""
+    _skipped_mods[:] = (
+        SkippedMod(
+            entry["id"],
+            entry["name"],
+            entry.get("version"),
+            tuple(entry["reasons"]),
+            tuple(entry.get("requires_skipped", ())),
+        )
+        for entry in entries
+    )
+
+
+def load_mod(
+    mod_id: str,
+    module_name: str,
+    dependencies=(),
+    version: str | None = None,
+    requirements=(),
+    resolved: dict[str, str | None] | None = None,
+) -> Mod:
     """Import and initialize once under an owner; roll back resources on failure."""
     global _finished, _shutdown_complete
     dependencies = tuple(dict.fromkeys(dependencies))
@@ -127,7 +182,7 @@ def load_mod(mod_id: str, module_name: str, dependencies=()) -> Mod:
             raise ModError(mod_id, "load", f"dependency {dependency!r} is not loaded")
         if required.state != "loaded":
             raise ModError(mod_id, "load", f"dependency {dependency!r} is {required.state}; possible cycle")
-    mod = Mod(mod_id, module_name, dependencies)
+    mod = Mod(mod_id, module_name, dependencies, version, tuple(requirements or ()), resolved)
     _mods[mod_id] = mod
     try:
         with _activate(mod):
@@ -218,13 +273,16 @@ def reload_mod(mod_id: str, *, cascade: bool = False) -> Mod:
     order = _unload_order(mod_id, cascade)
     if any(mod.module_name == __package__ for mod in order):
         raise ModError(mod_id, "reload", "the framework cannot reload itself")
-    specs = [(mod.id, mod.module_name, mod.dependencies) for mod in reversed(order)]
+    specs = [
+        (mod.id, mod.module_name, mod.dependencies, mod.version, mod.requirements, mod.resolved)
+        for mod in reversed(order)
+    ]
     unload_mod(mod_id, cascade=cascade)
     invalidate_caches()
     loaded: list[Mod] = []
     try:
-        for identifier, module_name, dependencies in specs:
-            loaded.append(load_mod(identifier, module_name, dependencies))
+        for spec in specs:
+            loaded.append(load_mod(*spec))
     except BaseException as error:
         for mod in reversed(loaded):
             for cleanup_error in _unload(mod):

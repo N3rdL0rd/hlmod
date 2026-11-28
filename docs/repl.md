@@ -46,7 +46,7 @@ A handful of shorthand commands are checked before a line is handed to the inter
 | Command | Shows |
 | --- | --- |
 | `help` | The list of shorthand commands |
-| `mods` | Every loaded mod, its lifecycle state, and its dependencies |
+| `mods` | Every loaded mod with its version, lifecycle state, dependencies and the versions they resolved to; then every mod skipped at startup with the reasons |
 | `hooks` | Every registered native hook: function index, priority, owning mod, and the callback itself |
 | `skipped` | Every `optional=True` hook that was skipped because its target is missing or unhookable: owning mod, target, reason |
 
@@ -54,8 +54,10 @@ These read `modcore`'s own internal registries directly (the mod table in `_life
 
 ```
 >>> mods
-modcore [loaded] deps=[]
-my_weapon_mod [loaded] deps=['modcore']
+modcore 0.2.0 [loaded] deps=[] resolved={}
+my_weapon_mod 1.0.0 [loaded] deps=['modcore'] resolved={'modcore': '0.2.0'}
+old_pack 0.1.0 [skipped]
+    - needs dcmod>=0.5 but dcmod 0.2.0 is installed; update dcmod
 >>> hooks
 findex=1042 priority=0 owner=my_weapon_mod callback=<function on_create at 0x7f2b1c0a5da0>
 ```

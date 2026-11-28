@@ -2,8 +2,8 @@ MOD_INFO = {
     "id": "dcmod",
     "name": "Dead Cells core for hlmod",
     "description": "Core utilities for modding Dead Cells.",
-    "version": "0.0.1",
-    "dependencies": ["modcore", "heaps"],
+    "version": "0.2.0",
+    "dependencies": ["modcore>=0.2", "heaps>=0.2"],
     "enabled": True
 }
 

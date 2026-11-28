@@ -17,7 +17,33 @@ class Mod:
     dependencies: tuple[str, ...]
     module: ModuleType | None
     state: str
-    def __init__(self, mod_id: str, module_name: str, dependencies: tuple[str, ...] = ()) -> None: ...
+    version: str | None
+    """`MOD_INFO["version"]`, if declared."""
+    requirements: tuple[str, ...]
+    """The raw `MOD_INFO["dependencies"]` entries (`"dcmod>=0.3"`, `"?cosmetics"`)."""
+    resolved: dict[str, str | None]
+    """Dependency id -> version it resolved to (`None` when that mod declares none).
+    Includes the `hlmod` runtime pseudo-dependency when required, and optional
+    dependencies only when they were present and compatible."""
+    def __init__(
+        self,
+        mod_id: str,
+        module_name: str,
+        dependencies: tuple[str, ...] = (),
+        version: str | None = None,
+        requirements: tuple[str, ...] = (),
+        resolved: dict[str, str | None] | None = None,
+    ) -> None: ...
+
+class SkippedMod:
+    """A mod found at startup but not loaded because its requirements are unmet."""
+    id: str | None
+    """`None` when the manifest could not be read."""
+    module_name: str
+    version: str | None
+    reasons: tuple[str, ...]
+    requires_skipped: tuple[str, ...]
+    """Skipped mods this one needed (transitive skips)."""
 
 class UnhookableTarget(TypeError): ...
 
@@ -77,7 +103,19 @@ def patch(target: Callable[..., Any] | str | int | Sequence[int], *, priority: i
 
 def skipped_hooks() -> tuple[SkippedHook, ...]: ...
 def current_mod() -> Mod | None: ...
-def load_mod(mod_id: str, module_name: str, dependencies: Sequence[str] = ()) -> Mod: ...
+def load_mod(
+    mod_id: str,
+    module_name: str,
+    dependencies: Sequence[str] = (),
+    version: str | None = None,
+    requirements: Sequence[str] = (),
+    resolved: dict[str, str | None] | None = None,
+) -> Mod: ...
+def mods() -> tuple[Mod, ...]:
+    """Mods currently loaded, in load order."""
+def skipped_mods() -> tuple[SkippedMod, ...]:
+    """Mods found at startup but skipped (unmet or conflicting requirements), with reasons."""
+def record_skipped_mods(entries: Sequence[dict[str, Any]]) -> None: ...
 def unload_mod(mod_id: str, *, cascade: bool = False) -> None: ...
 def reload_mod(mod_id: str, *, cascade: bool = False) -> Mod: ...
 def finish_loading() -> None: ...

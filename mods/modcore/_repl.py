@@ -36,12 +36,16 @@ _connections: dict[int, _Connection] = {}
 
 
 def _list_mods() -> str:
-    if not _lifecycle._mods:
-        return "(no mods loaded)\n"
-    return "".join(
-        f"{mod.id} [{mod.state}] deps={list(mod.dependencies)}\n"
-        for mod in _lifecycle._mods.values()
-    )
+    lines = []
+    for mod in _lifecycle._mods.values():
+        version = f" {mod.version}" if mod.version else ""
+        resolved = {dep: ver for dep, ver in mod.resolved.items()}
+        lines.append(f"{mod.id}{version} [{mod.state}] deps={list(mod.dependencies)} resolved={resolved}\n")
+    for skipped in _lifecycle._skipped_mods:
+        version = f" {skipped.version}" if skipped.version else ""
+        lines.append(f"{skipped.id or skipped.module_name}{version} [skipped]\n")
+        lines.extend(f"    - {reason}\n" for reason in skipped.reasons)
+    return "".join(lines) or "(no mods loaded)\n"
 
 
 def _list_hooks() -> str:

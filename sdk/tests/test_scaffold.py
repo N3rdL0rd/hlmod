@@ -53,7 +53,12 @@ class ScaffoldTests(unittest.TestCase):
             output_dir = Path(d) / "my_mod"
             scaffold("my_mod", self.install, output_dir)
             source = (output_dir / "my_mod.py").read_text()
-            self.assertIn('MOD_INFO = {"id": "my_mod"', source)
+            self.assertIn('"id": "my_mod"', source)
+            self.assertIn('"version": "0.1.0"', source)
+            self.assertIn('# "dcmod>=0.2,<1"', source)
+            import ast
+            info = ast.literal_eval(source[source.index("{"):source.index("}\n") + 1])
+            self.assertEqual(info["dependencies"], [])
 
     def test_readme_uses_windows_batch_launcher_for_windows_installs(self):
         windows_install = Install(

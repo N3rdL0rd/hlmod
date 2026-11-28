@@ -37,7 +37,7 @@ from modcore._lifecycle import _activate
 
 from . import cdb, events, pak
 
-MOD_INFO = {"id": "heaps", "dependencies": ["modcore"]}
+MOD_INFO = {"id": "heaps", "version": "0.2.0", "dependencies": ["modcore>=0.2"]}
 
 __all__ = ["add_overlay_dir", "cdb", "events", "pak", "transform"]
 

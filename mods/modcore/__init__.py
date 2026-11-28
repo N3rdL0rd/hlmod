@@ -13,11 +13,15 @@ from ._lifecycle import (
     Mod,
     ModError,
     Registration,
+    SkippedMod,
     current_mod,
     finish_loading,
     load_mod,
+    mods,
+    record_skipped_mods,
     reload_mod,
     shutdown,
+    skipped_mods,
     unload_mod,
 )
 
@@ -25,15 +29,16 @@ MOD_INFO = {
     "id": "modcore",
     "name": "hlmod Modding Core",
     "description": "Core utilities, tools, and functions for instrumenting HashLink.",
-    "version": "0.0.1",
+    "version": "0.2.0",
     "dependencies": [],
 }
 
 __all__ = [
-    "Event", "HookContext", "Mod", "ModError", "Registration", "SkippedHook", "UnhookableTarget", "config", "current_mod",
-    "finish_loading", "get_logger", "hook", "load_all_stubs", "load_mod", "mods_loaded",
+    "Event", "HookContext", "Mod", "ModError", "Registration", "SkippedHook", "SkippedMod", "UnhookableTarget", "config", "current_mod",
+    "finish_loading", "get_logger", "hook", "load_all_stubs", "load_mod", "mods", "mods_loaded",
+    "record_skipped_mods",
     "patch", "postfix_hook", "prefix_hook", "register_hook", "reload_mod",
-    "scheduler", "shutdown", "shutting_down", "skipped_hooks", "storage", "unload_mod",
+    "scheduler", "shutdown", "shutting_down", "skipped_hooks", "skipped_mods", "storage", "unload_mod",
 ]
 
 

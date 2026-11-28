@@ -47,12 +47,13 @@ to know the dependency graph *before* it's safe to import anything at all.
 | Key | Required | Type | Meaning |
 | --- | --- | --- | --- |
 | `id` | yes | non-empty `str` | Logical identifier. Used as the dependency-graph key and as the argument mods pass to `load_mod`/`unload_mod`/`reload_mod`. Doesn't have to match the file or package name. |
-| `dependencies` | no (default `[]`) | list of mod ids | Other mods' `id`s that must finish loading first. Deduplicated, order-preserving. |
+| `dependencies` | no (default `[]`) | list of requirement strings | Other mods that must finish loading first, optionally with a version constraint: `"dcmod"`, `"dcmod>=0.3,<1"`, `"?cosmetics>=1"`. Deduplicated, order-preserving. See [Versions and dependencies](#versions-and-dependencies). |
 | `enabled` | no (default `True`) | `bool` | `False` skips the mod entirely - it's not imported, and it's not in the dependency graph, so nothing can depend on it either. |
-| `name`, `description`, `version` | no | `str` | Purely descriptive. The loader doesn't read them for anything; they exist for humans (and for the mod's own code, if it wants to read its own `MOD_INFO["version"]` back later - `dcmod` does exactly this to build a version string). |
+| `version` | no | `str` | The mod's version (`"1.4.0"`, `"0.3.0rc1"`). Other mods' version constraints are checked against it; a mod without one can only be required without a constraint. |
+| `name`, `description` | no | `str` | Purely descriptive, for humans. |
 
 Any other keys you put in `MOD_INFO` are left alone and passed through
-untouched - the loader only ever looks at `id`, `dependencies`, and `enabled`.
+untouched - the loader only ever looks at `id`, `version`, `dependencies`, and `enabled`.
 
 `modcore` itself is a completely ordinary mod as far as this system is
 concerned: `mods/modcore/__init__.py` has its own `MOD_INFO = {"id":
@@ -77,13 +78,10 @@ directory name; a single-file mod's import name is the filename without
 `.py`. Note that this import name is *not* the human-readable `MOD_INFO.name`
 field - it's derived purely from the filesystem.
 
-Two things fail loudly at this stage, before anything is imported:
-
-- **Duplicate ids.** Two mods declaring the same `MOD_INFO["id"]` raises
-  `ValueError: Duplicate mod ID 'whatever': first_mod and second_mod`.
-- **Unmet dependencies.** A mod depending on an id nothing provides (including
-  an id that exists but is `"enabled": False`) fails resolution with
-  `Mod 'whatever' has an unmet dependency: 'missing_id'`.
+Problems found at this stage (duplicate ids, missing or too-old dependencies,
+cycles) do not fail on the first one: the sorter collects all of them and prints
+one report. See [Versions and dependencies](#versions-and-dependencies) for the
+policy.
 
 With every enabled mod's id and dependency list known, the actual ordering is
 a textbook Kahn's-algorithm topological sort: compute each mod's in-degree
@@ -96,26 +94,9 @@ entries), so for a given set of mod files the resulting order is completely
 deterministic - re-running the sort on the same directory always produces the
 same sequence, not just *a* valid one.
 
-If the sort finishes without placing every mod, whatever's left has a nonzero
-in-degree it can never resolve - a cycle. The loader doesn't try to explain
-*which* edges form the cycle, just which mods are stuck:
-
-```python
-# mods/a.py
-MOD_INFO = {"id": "a", "dependencies": ["b"]}
-
-# mods/b.py
-MOD_INFO = {"id": "b", "dependencies": ["a"]}
-```
-
-Launching the game with both of those present halts with:
-
-```
-RuntimeError: Dependency cycle blocks mods: ['a', 'b']
-```
-
-printed to stderr before the process gives up on startup entirely - a mod
-load failure at this stage isn't recoverable, there's no partial game to run.
+Cycles are detected before the sort (as strongly connected components of the
+hard-dependency graph) and reported with the cycle path, `a -> b -> a`; every mod
+on a cycle is skipped.
 
 That startup-time sort only governs the *initial* batch load, though.
 `load_mod` (see below) is a normal runtime function any mod can call, and it
@@ -124,6 +105,89 @@ trusting that some earlier sort already checked them - which matters the
 moment a "mod manager" mod starts loading plugins on demand after startup,
 well outside the sorter's view entirely.
 
+## Versions and dependencies
+
+Each entry of `MOD_INFO["dependencies"]` is a *requirement*:
+
+```
+requirement := ["?"] mod-id [ specifier ("," specifier)* ]
+specifier   := ("==" | "!=" | ">=" | "<=" | ">" | "<" | "~=") version
+```
+
+```python
+MOD_INFO = {
+    "id": "my_mod",
+    "version": "1.0.0",
+    "dependencies": [
+        "modcore",            # any version
+        "dcmod>=0.2",         # at least 0.2
+        "heaps>=0.2,<1",      # a range (comma = AND)
+        "hlmod>=0.0.1a",      # the hlmod runtime itself (its native version, currently 0.0.1a)
+        "?cosmetics>=1",      # optional: loaded first if present and compatible
+    ],
+}
+```
+
+Whitespace around the id and operators is ignored. Versions are dotted integers
+with an optional pre-release (`a`/`b`/`rc`, also spelled `alpha`/`beta`/`c`),
+`.postN` and `.devN` suffix, compared PEP 440 style (parsed by a small parser in
+the sorter, no `packaging`): `1.0.dev1 < 1.0a1 < 1.0b1 < 1.0rc1 < 1.0 < 1.0.post1`,
+and `1.0 == 1`. Unlike pip, pre-releases are compared plainly (`<1` accepts
+`1.0rc1`). Extras beyond that:
+
+- `==1.2.*` / `!=1.2.*` match a release prefix.
+- `~=1.2` is `>=1.2,==1.*`; `~=1.2.3` is `>=1.2.3,==1.2.*` (needs two or more parts).
+- `hlmod` is a pseudo-dependency: its version is the native runtime's (`hlmod.version`).
+  Mods may not use `hlmod` as their own id.
+- The `?` prefix marks an optional dependency. Absent, skipped or version-incompatible
+  optional dependencies are *not* an error: the mod loads without them (an
+  incompatible one is mentioned as a note). Present ones load first, and unloading
+  them cascades like a hard dependency. An optional edge that would close a cycle is dropped.
+
+The versions come from each mod's `MOD_INFO["version"]`. The framework mods are
+`modcore`, `heaps` and `dcmod`, all `0.2.0` (pre-1.0: the API is still moving).
+Requiring a constraint on a mod that declares no version is an error.
+
+### Failure policy
+
+All checks run in the embedded sorter, before any mod is imported, and every
+problem is gathered into **one** report printed to stderr:
+
+```
+[hlmod] 3 mod(s) skipped because their requirements are not met:
+  mod 'cosmetic_pack' 1.0.0 (cosmetic_pack):
+    - needs dcmod>=0.5 but dcmod 0.2.0 is installed; update dcmod
+  mod 'extras' (extras):
+    - needs 'cosmetic_pack', which is skipped: needs dcmod>=0.5 but dcmod 0.2.0 is installed; update dcmod
+  mod 'lootr' (lootr):
+    - needs 'dcmdo' which is not installed (did you mean 'dcmod'?)
+```
+
+- **Missing dependency**: names the dependency, suggests a close known id, and says
+  when it is installed but `"enabled": False`.
+- **Version conflict**: `needs dcmod>=0.5 but dcmod 0.2.0 is installed; update dcmod`
+  (or that it is too new when an upper bound fails).
+- **Cycle**: every mod on it is skipped, with the cycle path.
+- **Duplicate ids**: all files claiming the id are skipped and listed.
+- **Unreadable `MOD_INFO` or malformed requirement**: the mod is skipped with the parse error.
+
+A mod with unmet requirements is *skipped*, and so are the mods that (hard-)depend
+on it, transitively, with the chain explained. Everything else loads normally.
+Only if `modcore` itself is affected does startup abort. Disabled mods (`"enabled": False`)
+are ignored as before (but a dependency on one is reported as such).
+
+After loading, the result is available from Python:
+
+```python
+import modcore
+for mod in modcore.mods():
+    print(mod.id, mod.version, mod.requirements, mod.resolved)   # resolved: {"dcmod": "0.2.0", ...}
+for skipped in modcore.skipped_mods():
+    print(skipped.id, skipped.reasons)
+```
+
+The REPL `mods` command lists both (see [the REPL](./repl.md)).
+
 ## The `Mod` object and its lifecycle
 
 Every loaded mod is represented by a `Mod` instance, tracked internally by
@@ -131,10 +195,13 @@ id. It's a plain state container:
 
 ```python
 class Mod:
-    def __init__(self, mod_id, module_name, dependencies=()):
+    def __init__(self, mod_id, module_name, dependencies=(), version=None, requirements=(), resolved=None):
         self.id = mod_id
         self.module_name = module_name
-        self.dependencies = dependencies
+        self.dependencies = dependencies   # ids actually loaded before this mod
+        self.version = version             # MOD_INFO["version"]
+        self.requirements = requirements   # raw MOD_INFO["dependencies"] strings
+        self.resolved = resolved or {}     # dependency id -> resolved version
         self.module: ModuleType | None = None
         self.state = "loading"
         # plus a private list of Registrations it owns
@@ -145,7 +212,7 @@ and is checked defensively throughout the rest of the module - you can't
 register a new hook or event subscription owned by a mod that's mid-unload,
 and you can't unload a mod that's already unloading.
 
-`load_mod(mod_id, module_name, dependencies=())` is what both the C bootstrap
+`load_mod(mod_id, module_name, dependencies=(), version=None, requirements=(), resolved=None)` is what both the C bootstrap
 loop and any later runtime caller actually go through. Before importing
 anything it checks, in order: the framework isn't mid-shutdown; no mod is
 already registered under `mod_id`; no other mod already owns `module_name`

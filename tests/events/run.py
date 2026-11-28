@@ -46,6 +46,7 @@ def main() -> None:
     _check_load_failure_banner(root, fixture, args)
     _check_external_mods_directory(root, fixture, args)
     _check_relocated_mods_directory(root, fixture, args)
+    _check_version_constraints(root, fixture, args)
 
 
 def _check_load_failure_banner(root, fixture, args) -> None:
@@ -159,6 +160,66 @@ def _check_relocated_mods_directory(root, fixture, args) -> None:
                 raise SystemExit(f"Relocated-mods fixture did not reach {marker}")
         if not (relocated / "stubs").is_dir():
             raise SystemExit("Relocated mods directory did not receive generated stubs")
+
+
+def _check_version_constraints(root, fixture, args) -> None:
+    """Unmet version constraints skip only the affected mods (and their dependents)
+    with one banner; optional dependencies load first when present and are no error
+    when absent; modcore.mods()/skipped_mods() expose the outcome."""
+    with tempfile.TemporaryDirectory(prefix="hlmod-events-versions-") as temporary:
+        work = Path(temporary)
+        mods = work / "mods"
+        mods.mkdir()
+        for name in ("hlobj.py", "hlvalues.py"):
+            shutil.copy2(root / "mods" / name, mods / name)
+        shutil.copytree(root / "mods/modcore", mods / "modcore", ignore=shutil.ignore_patterns("__pycache__"))
+        sources = {
+            "vlib": ('{"id": "vlib", "version": "0.2.0", "dependencies": ["modcore>=0.2", "hlmod>=0.0.1a"]}', ""),
+            "needy": ('{"id": "needy", "dependencies": ["vlib>=0.5"]}', 'print("NEEDY_LOADED", flush=True)\n'),
+            "needy_child": ('{"id": "needy_child", "dependencies": ["needy"]}', 'print("CHILD_LOADED", flush=True)\n'),
+            "vopt": ('{"id": "vopt", "dependencies": ["?vlib>=0.1,<1", "?absent_mod>=1"]}', ""),
+            "vcheck": ('{"id": "vcheck", "dependencies": ["modcore"]}', (
+                "import modcore\nimport hlmod\n\n\n"
+                '@modcore.hook(hlmod.findex_for_name("$EventsFixture.verify"))\n'
+                "def verify(context, game):\n"
+                "    loaded = {mod.id: mod for mod in modcore.mods()}\n"
+                '    assert loaded["vopt"].resolved == {"vlib": "0.2.0"}, loaded["vopt"].resolved\n'
+                '    assert loaded["vopt"].dependencies == ("vlib",), loaded["vopt"].dependencies\n'
+                '    assert loaded["vlib"].version == "0.2.0"\n'
+                '    assert loaded["modcore"].version, "modcore has a version"\n'
+                '    assert "needy" not in loaded and "needy_child" not in loaded\n'
+                "    skipped = {item.id: item for item in modcore.skipped_mods()}\n"
+                '    assert set(skipped) == {"needy", "needy_child"}, skipped\n'
+                '    assert "needs vlib>=0.5 but vlib 0.2.0 is installed; update vlib" in skipped["needy"].reasons[0]\n'
+                '    assert skipped["needy_child"].requires_skipped == ("needy",)\n'
+                '    print("VERSIONS_API_OK", flush=True)\n')),
+        }
+        for name, (info, body) in sources.items():
+            (mods / f"{name}.py").write_text(f"MOD_INFO = {info}\n\n{body}", encoding="utf-8")
+        bytecode = work / "EventsFixture.hl"
+        subprocess.run(
+            [args.haxe, "-cp", str(fixture), "-main", "EventsFixture", "-hl", str(bytecode)],
+            check=True, timeout=60,
+        )
+        result = subprocess.run(
+            [str(args.hl.resolve()), str(bytecode)], cwd=work,
+            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60,
+        )
+        print(result.stdout, end="")
+        if result.returncode:
+            raise SystemExit(f"Version-constraint fixture exited with status {result.returncode}:\n{result.stderr}")
+        for marker in ("VERSIONS_API_OK", "EVENTS_FIXTURE_OK"):
+            if marker not in result.stdout:
+                raise SystemExit(f"Version-constraint fixture did not reach {marker}:\n{result.stderr}")
+        for text in ("NEEDY_LOADED", "CHILD_LOADED"):
+            if text in result.stdout:
+                raise SystemExit(f"Skipped mod was loaded ({text})")
+        for text in ("2 mod(s) skipped", "needs vlib>=0.5 but vlib 0.2.0 is installed; update vlib",
+                     "needs 'needy', which is skipped"):
+            if text not in result.stderr:
+                raise SystemExit(f"Version banner is missing {text!r}:\n{result.stderr}")
+        print("VERSION_CONSTRAINTS_OK", flush=True)
 
 
 if __name__ == "__main__":

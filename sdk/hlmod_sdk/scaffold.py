@@ -21,7 +21,15 @@ def slugify(name: str) -> str:
 
 def mod_source(mod_id: str) -> str:
     return (
-        f'MOD_INFO = {{"id": "{mod_id}", "dependencies": []}}\n'
+        "MOD_INFO = {\n"
+        f'    "id": "{mod_id}",\n'
+        '    "version": "0.1.0",\n'
+        '    "dependencies": [\n'
+        '        # "modcore>=0.2",   # a mod, at least this version\n'
+        '        # "dcmod>=0.2,<1",  # ranges are comma-separated\n'
+        '        # "?cosmetics",     # "?" = optional: loaded first if present\n'
+        "    ],\n"
+        "}\n"
         "\n"
         "\n"
         "def initialize() -> None:\n"
