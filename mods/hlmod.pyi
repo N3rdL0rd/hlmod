@@ -210,18 +210,28 @@ def call_closure(vclosure: HlPtr, args: Tuple[Any,...]) -> Any:
 
 def profile_start(sample_count: int = 1000) -> None:
     """
-    Starts the HL sampling profiler at sample_count samples/sec.
-    Call profile_end() to stop and write hlprofile.dump.
-    Safe to call from inside a hook callback.
+    Starts the HL sampling profiler at sample_count samples/sec (per HL thread).
+    Call profile_end() to stop it and write the dump.
+
+    Safe to call from any thread, including from inside a hook callback. Only one
+    session can run at a time: raises RuntimeError if a session is already running
+    (or another start/stop is in progress) and ValueError if sample_count <= 0.
+    A session still running when the game exits is written then.
     """
     ...
 
-def profile_end() -> None:
+def profile_end(path: Optional[str] = None) -> int:
     """
-    Stops the profiler and writes hlprofile.dump to the working directory.
-    The dump can be converted to a Chrome-readable flamegraph JSON with ProfileGen.hx.
+    Stops the profiler and writes the session's samples to `path` (default
+    hlprofile.dump in the working directory), replacing any previous dump. Returns
+    the number of samples written. Convert the dump to a Chrome/Perfetto trace with
+    convert_profile.py.
+
+    Raises RuntimeError if no session is running, and OSError if the file cannot be
+    written (the session is stopped regardless). Safe to call from any thread.
     """
     ...
+
 def gc_major() -> None:
     """
     Forces a full GC collection cycle, blocking the calling thread until it completes.
