@@ -223,6 +223,13 @@ jobs:
           python -m pip install --quiet requests
           python -m unittest discover -s sdk/tests
 
+    # The profiler's Windows sampler (thread suspension instead of SIGPROF) has never run on real
+    # Windows hardware: report its result without blocking the packaging steps below.
+    - name: Run profiler suite (Windows, experimental)
+      if: runner.os == 'Windows'
+      continue-on-error: true
+      run: python tests/profiler/run.py --hl hlmod-hl/build/bin/hl.exe
+
     - name: Build hlsteam (Linux)
       if: runner.os == 'Linux'
       env:
