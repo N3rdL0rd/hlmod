@@ -345,12 +345,18 @@ def ref_get(pointer: HlPtr) -> Any: ...
 def ref_set(pointer: HlPtr, value: Any) -> None: ...
 def inspect_native(value: object | int) -> dict[str, Any]: ...
 
-def set_uncaught_policy(mode: str, watchdog_seconds: float, crash_dir: str) -> None:
-    """Set what happens to a Python error nothing catches: mode is 'propagate', 'exit' or 'continue'."""
+def set_uncaught_policy(mode: str, watchdog_seconds: float, crash_dir: str, watchdog_source: str = "") -> None:
+    """Set what happens to a Python error nothing catches: mode is 'propagate', 'exit' or 'continue'.
+
+    `watchdog_source` says where the watchdog value came from; crash reports show it."""
     ...
 
 def uncaught_policy() -> tuple[str, float, str]:
     """The current (mode, watchdog_seconds, crash_dir)."""
+    ...
+
+def game_profile() -> dict[str, Any] | None:
+    """The recognised game's profile defaults, `{"name": str, "uncaught_watchdog": float | None}`, or None."""
     ...
 
 def set_uncaught_context(text: str) -> None:

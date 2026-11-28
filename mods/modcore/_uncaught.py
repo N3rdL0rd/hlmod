@@ -23,21 +23,30 @@ DEFAULT_MODE = "propagate"
 DEFAULT_WATCHDOG_SECONDS = 10.0
 
 
-def resolve(environ: Mapping[str, str], table: Mapping[str, Any], default_dir: str) -> tuple[str, float, str, list[str]]:
-    """`(mode, watchdog_seconds, crash_dir, problems)` from the environment, then `[hlmod]`, then defaults.
+def resolve(environ: Mapping[str, str], table: Mapping[str, Any], default_dir: str,
+            profile: Mapping[str, Any] | None = None) -> tuple[str, float, str, list[str], str]:
+    """`(mode, watchdog_seconds, crash_dir, problems, watchdog_source)` from the environment, then `[hlmod]`, then defaults.
 
+    The watchdog default is the game profile's `uncaught_watchdog` (the dict from `hlmod.game_profile()`)
+    when it has one, else `DEFAULT_WATCHDOG_SECONDS`; `watchdog_source` names where the value came from.
     A bad value never stops the game from starting: it is reported in `problems`
     and the next source down (finally the default) is used."""
     problems: list[str] = []
 
-    def pick(env_name: str, key: str, convert, default):
+    sources: dict[str, str] = {}
+
+    def pick(env_name: str, key: str, convert, default, default_source: str = "default"):
         for source, raw in (("$" + env_name, environ.get(env_name, "")), (f"[hlmod] {key}", table.get(key))):
             if raw is None or raw == "":
                 continue
             try:
-                return convert(raw)
+                value = convert(raw)
             except (TypeError, ValueError) as error:
                 problems.append(f"{source}={raw!r} ignored: {error}")
+                continue
+            sources[key] = source
+            return value
+        sources[key] = default_source
         return default
 
     def mode(raw: Any) -> str:
@@ -58,10 +67,13 @@ def resolve(environ: Mapping[str, str], table: Mapping[str, Any], default_dir: s
             raise TypeError("expected a path")
         return str(Path(raw).expanduser().absolute())
 
+    watchdog_default, watchdog_source = DEFAULT_WATCHDOG_SECONDS, "default"
+    if profile and isinstance(profile.get("uncaught_watchdog"), (int, float)):
+        watchdog_default, watchdog_source = float(profile["uncaught_watchdog"]), f"profile {profile.get('name', '?')}"
     return (pick("HLMOD_ON_UNCAUGHT", "on_uncaught_error", mode, DEFAULT_MODE),
-            pick("HLMOD_UNCAUGHT_WATCHDOG", "uncaught_watchdog", seconds, DEFAULT_WATCHDOG_SECONDS),
+            pick("HLMOD_UNCAUGHT_WATCHDOG", "uncaught_watchdog", seconds, watchdog_default, watchdog_source),
             pick("HLMOD_CRASH_DIR", "crash_dir", directory, default_dir),
-            problems)
+            problems, sources["uncaught_watchdog"])
 
 
 def configure() -> None:
@@ -76,10 +88,14 @@ def configure() -> None:
         if not isinstance(table, Mapping):
             _log.warning("[hlmod] in hlmod.toml is not a table; ignored")
             table = {}
-        mode, watchdog, crash_dir, problems = resolve(os.environ, table, str(Path.cwd()))
+        native = import_module("hlmod")
+        profile = native.game_profile()
+        mode, watchdog, crash_dir, problems, source = resolve(os.environ, table, str(Path.cwd()), profile)
         for problem in problems:
             _log.warning("%s", problem)
-        import_module("hlmod").set_uncaught_policy(mode, watchdog, crash_dir)
+        native.set_uncaught_policy(mode, watchdog, crash_dir, source)
+        print(f"[hlmod] Uncaught-error policy: on_uncaught_error={mode}, watchdog {f'{watchdog:g} s' if watchdog else 'off'} "
+              f"({source}), crash reports in {crash_dir}", flush=True)
     except Exception:
         _log.exception("Could not configure the uncaught-error policy; the default stays in force")
 

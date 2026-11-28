@@ -169,19 +169,26 @@ ignored (the next source, then the default, applies) rather than stopping the ga
 ```toml
 [hlmod]
 on_uncaught_error = "propagate"   # or "exit", "continue"
-uncaught_watchdog = 10            # seconds; 0 turns the watchdog off
+uncaught_watchdog = 10            # seconds; 0 turns the watchdog off (default depends on the game, see below)
 crash_dir = "."                   # where hlmod_crash_<timestamp>.txt goes
 ```
 
 | key | environment | default | meaning |
 |---|---|---|---|
 | `on_uncaught_error` | `HLMOD_ON_UNCAUGHT` | `propagate` | What happens to a Python error nothing catches. |
-| `uncaught_watchdog` | `HLMOD_UNCAUGHT_WATCHDOG` | `10` | Seconds the game's error handler may take before the process is terminated (`propagate` only; `0` = off). |
+| `uncaught_watchdog` | `HLMOD_UNCAUGHT_WATCHDOG` | `10`, or the game profile's value (Dead Cells: `60`) | Seconds the game's error handler may take before the process is terminated (`propagate` only; `0` = off). |
 | `crash_dir` | `HLMOD_CRASH_DIR` | working directory | Directory for crash reports. |
 
 They are read once, before mods load. The modes, the watchdog and the reasoning
-behind the default are in [Known issues](./known-issues.md#uncaught-python-errors-inside-the-game).
+behind the defaults are in [Known issues](./known-issues.md#uncaught-python-errors-inside-the-game).
 `hlmod.uncaught_policy()` returns the active `(mode, seconds, crash_dir)`.
+
+The watchdog default comes from the game profile (`game_profiles.c`) when hlmod recognises the
+bytecode, else it is 10 s; `hlmod.toml` and the environment variable always win. The startup log
+says which one is in force (`Uncaught-error policy: ... watchdog 60 s (profile Dead Cells)`) and so
+does every crash report. `hlmod.game_profile()` returns the recognised profile. For modified or
+test bytecode whose hash is unknown, `HLMOD_GAME_PROFILE=<profile name>` (e.g. `Dead Cells`) selects the
+profile's defaults; it changes nothing else.
 
 ## Gotchas
 

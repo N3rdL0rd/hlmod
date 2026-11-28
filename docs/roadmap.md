@@ -96,9 +96,13 @@ Things that pass their tests but were never seen in the real game:
   and applying patches to bytecode already in memory (the first launch re-serialises the whole
   file, about 16 s for Dead Cells; later launches use the cache). The pre-launch report is not in the REPL.
 - **Python subclass overrides** still cannot receive stack-backed references.
-- **Uncaught-error follow-ups.** A policy for the game's own exceptions passing back through
-  `call_original`; a Dead Cells-specific mitigation for `ErrorHandler`; the default 10 s watchdog may
-  be too short for the game's error upload.
+- **Uncaught-error follow-ups.** Done: the game's own exceptions now always pass through
+  `call_original` and hook chains unchanged (only Python-originated errors meet the policy), and
+  `game_profiles.c` carries a per-game `uncaught_watchdog` default (Dead Cells: 60 s). Still open:
+  a Dead Cells-specific mitigation for `tool.ErrorHandler` (skip or bound its HTTPS upload, which has
+  no total deadline and is sent twice per error); the handler's modal `hl.UI.WinLog` on Windows waits
+  for a click, so the 60 s watchdog still ends that session (untested on Windows); neither the
+  decompilation findings nor the 60 s value has been exercised against a live Dead Cells error.
 - **ASAN/valgrind** were not available when the profiler and thread fixes were made; run the
   native suites under them when possible.
 
