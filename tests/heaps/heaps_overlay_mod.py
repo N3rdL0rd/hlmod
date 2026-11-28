@@ -8,6 +8,7 @@ and the frame hook that drives `heaps.events.frame` and `modcore.scheduler`."""
 import json
 import logging
 from pathlib import Path
+from tempfile import mkdtemp
 
 import hlmod
 import heaps
@@ -54,6 +55,7 @@ def initialize() -> None:
         db["item"].add({"id": "Half", "name": "Half"})
         raise RuntimeError("deliberate patch failure")
 
+    _mount_layers()
     from modcore import postfix_hook
     postfix_hook(hlmod.findex_for_name("$HeapsFixture.main"))(_check)
 
@@ -95,6 +97,8 @@ def _check(result, *args) -> None:
     items = {line["id"]: line["name"] for line in data["sheets"][0]["lines"]}
     assert items == {"Alpha": "Alpha Prime", "Gamma": "Gamma"}, items  # failed patch rolled back
     print("HEAPS_CDB_OK", flush=True)
+
+    _check_layers(load)
 
     # The fixture ticked three frames before `main` returned.
     assert len(frames) == 3, frames
@@ -143,8 +147,8 @@ def _check_listing() -> None:
     # A directory that exists only as loose files.
     assert hlmod.call(listing, ("only",)) == "only/loose_only.txt"
     assert hlmod.call(_fx("listRoot"), ()) == ",".join(sorted([
-        "big.txt", "bigloose.txt", "credits.txt", "data.cdb", "dir/", "only/", "stream.bin", "title.txt",
-        "untouched.txt", "replaced.txt"]))
+        "big.txt", "bigloose.txt", "credits.txt", "data.cdb", "dir/", "only/", "pk/", "stream.bin", "title.txt",
+        "untouched.txt", "replaced.txt", "layer.txt"]))
     for path in ("dir/loose.txt", "only", "only/loose_only.txt", "untouched.txt", "dir", "stream.bin"):
         assert hlmod.call(exists, (path,)) is True, path
     assert hlmod.call(exists, ("missing.txt",)) is False
@@ -203,3 +207,120 @@ def _check_random_access() -> None:
     assert hlmod.call(size, ("bigloose.txt",)) == 400
     assert hlmod.call(_fx("dirOf"), ("dir",)) == "dir/base.txt,dir/loose.txt,dir/shadow.txt"
     print("HEAPS_READBYTES_OK", flush=True)
+
+
+_layer_registrations = {}
+_BLOB = bytes(range(256))
+_CDB_PAK = ('{"sheets":[{"name":"item","columns":[{"name":"id","typeStr":"0"},{"name":"name","typeStr":"1"}],'
+            '"lines":[{"id":"Alpha","name":"Pak Alpha"},{"id":"Beta","name":"Pak Beta"},{"id":"Zed","name":"Zed"}],'
+            '"separators":[]}]}')
+
+
+def _mount_layers() -> None:
+    """Two paks and a loose directory, mounted at different priorities:
+    pak A (0), loose (5), pak B (10)."""
+    root = Path(mkdtemp(prefix="hlmod-layers-"))
+    first = heaps.pak.PakFile()
+    for path, data in {"layer.txt": b"Pak A Layer", "pk/shared.txt": b"A shared", "pk/a.txt": b"A only",
+                       "pk/blob.bin": _BLOB, "pk/sub/deep.txt": b"Deep", "pk/xform.txt": b"pak xform"}.items():
+        first.add(path, data)
+    first.write(root / "a.pak")
+    second = heaps.pak.PakFile()
+    second.add("pk/shared.txt", b"B shared")
+    second.add("pk/b.txt", b"B only")
+    second.write(root / "b.pak")
+    loose = root / "loose" / "pk"
+    loose.mkdir(parents=True)
+    (loose / "shared.txt").write_bytes(b"Loose shared")
+    (loose / "a.txt").write_bytes(b"Loose a")
+    (loose / "loose.txt").write_bytes(b"Loose only")
+    _layer_registrations["a"] = heaps.add_pak(root / "a.pak", name="paka")
+    _layer_registrations["loose"] = heaps.add_overlay_dir(root / "loose", priority=5, name="looseDir")
+    _layer_registrations["b"] = heaps.add_pak(root / "b.pak", priority=10, name="pakb")
+    _layer_registrations["root"] = root
+    heaps.transform("pk/xform.txt", lambda path, data: data + b"!")
+    try:
+        heaps.add_pak(root / "missing.pak")
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError("a missing pak must raise at registration")
+    (root / "junk.pak").write_bytes(b"junk junk junk junk junk")
+    try:
+        heaps.add_pak(root / "junk.pak")
+    except heaps.pak.PakError:
+        pass
+    else:
+        raise AssertionError("a corrupt pak must raise at registration")
+
+
+def _check_layers(load) -> None:
+    stream_read, input_read = _fx("streamRead"), _fx("inputRead")
+    assert hlmod.call(load, ("layer.txt",)) == "Pak A Layer"  # a pak over the game's file
+    assert hlmod.call(load, ("pk/shared.txt",)) == "B shared"  # priority 10 beats loose 5 and pak 0
+    assert hlmod.call(load, ("pk/a.txt",)) == "Loose a"  # loose (5) over pak A (0)
+    assert hlmod.call(load, ("pk/b.txt",)) == "B only"
+    assert hlmod.call(load, ("pk/loose.txt",)) == "Loose only"
+    assert hlmod.call(load, ("pk/xform.txt",)) == "pak xform!"  # transforms apply to pak entries
+    assert hlmod.call(_fx("textOf"), ("pk/sub/deep.txt",)) == "Deep"
+    assert hlmod.call(_fx("signOf"), ("pk/blob.bin",)) == _sign(_BLOB)
+    assert hlmod.call(stream_read, ("pk/blob.bin", 10, 4)) == _stream_expected(_BLOB, 10, 4)
+    assert hlmod.call(input_read, ("pk/blob.bin", 3, 5)) == _BLOB[3:8].hex()
+    assert hlmod.call(stream_read, ("pk/xform.txt", 2, 3)) == _stream_expected(b"pak xform!", 2, 3)
+    assert hlmod.call(_fx("listDir"), ("pk",)) == ("pk/a.txt,pk/b.txt,pk/blob.bin,pk/loose.txt,pk/shared.txt,"
+                                                   "pk/sub/,pk/xform.txt")
+    assert hlmod.call(_fx("listDir"), ("pk/sub",)) == "pk/sub/deep.txt"
+    exists, is_dir = _fx("existsPath"), _fx("isDirectory")
+    assert hlmod.call(exists, ("pk/sub/deep.txt",)) is True
+    assert hlmod.call(exists, ("pk/sub",)) is True and hlmod.call(is_dir, ("pk/sub",)) is True
+    assert hlmod.call(exists, ("pk/nothing.txt",)) is False
+    assert hlmod.call(_fx("isSame"), ("pk/blob.bin",)) is False
+    try:
+        hlmod.findex_for_name("$HeapsFixture.randomRead")
+    except (NameError, KeyError):
+        pass
+    else:
+        assert hlmod.call(_fx("sizeOf"), ("pk/blob.bin",)) == 256
+        assert hlmod.call(_fx("randomRead"), ("pk/blob.bin", 250, 10)) == f"6:00{_BLOB[250:].hex()}0000000000"
+
+    # One warning per colliding path naming both layers; a layer pair with
+    # identical content stays quiet.
+    shared = [text for text in warnings if "pk/shared.txt" in text and "several layers" in text]
+    assert len(shared) == 1 and "pakb" in shared[0] and "looseDir" in shared[0], warnings
+
+    # The Python view is the same resolution as the game's.
+    fs = heaps.fs
+    assert fs.read("pk/shared.txt") == b"B shared"
+    assert fs.source_of("pk/shared.txt") == "pakb" and fs.source_of("pk/a.txt") == "looseDir"
+    assert fs.source_of("layer.txt") == "paka" and fs.source_of("untouched.txt") == "game"
+    assert fs.read("untouched.txt") == b"Untouched Base" and fs.exists("dir/base.txt")
+    assert fs.read("pk/xform.txt") == b"pak xform!" and fs.read("pk/xform.txt", transform=False) == b"pak xform"
+    assert fs.list("pk")[:2] == ["pk/a.txt", "pk/b.txt"] and "pk/sub/deep.txt" in fs.paths("pk/*")
+    assert [info.name for info in fs.layers()] == ["pakb", "looseDir", "heaps_overlay_test:overlay_res", "paka"], fs.layers()
+
+    # A pak's data.cdb replaces the game's whole file, with a warning; heaps.cdb patches still apply on top.
+    data_pak = heaps.pak.PakFile()
+    data_pak.add("data.cdb", _CDB_PAK.encode())
+    data_pak.write(_layer_registrations["root"] / "d.pak")
+    count = len(warnings)
+    registration = heaps.add_pak(_layer_registrations["root"] / "d.pak", priority=20, name="cdbpak")
+    assert any("data.cdb" in text and "heaps.cdb" in text for text in warnings[count:]), warnings
+    items = {line["id"]: line["name"] for line in json.loads(hlmod.call(load, ("data.cdb",)))["sheets"][0]["lines"]}
+    assert items == {"Alpha": "Alpha Prime", "Zed": "Zed", "Gamma": "Gamma"}, items
+    registration.close()
+    items = {line["id"]: line["name"] for line in json.loads(hlmod.call(load, ("data.cdb",)))["sheets"][0]["lines"]}
+    assert items == {"Alpha": "Alpha Prime", "Gamma": "Gamma"}, items
+
+    # Unmounting restores the layers below; remounting serves again.
+    _layer_registrations["b"].close()
+    assert hlmod.call(load, ("pk/shared.txt",)) == "Loose shared"
+    assert hlmod.call(exists, ("pk/b.txt",)) is False
+    _layer_registrations["loose"].close()
+    _layer_registrations["a"].close()
+    assert hlmod.call(load, ("layer.txt",)) == "Base Layer"
+    assert hlmod.call(exists, ("pk",)) is False
+    assert [info.name for info in fs.layers()] == ["heaps_overlay_test:overlay_res"], fs.layers()
+    _layer_registrations["a"] = heaps.add_pak(_layer_registrations["root"] / "a.pak", name="paka")
+    assert hlmod.call(load, ("layer.txt",)) == "Pak A Layer"
+    _layer_registrations["a"].close()
+    print("HEAPS_LAYERS_OK", flush=True)

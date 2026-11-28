@@ -53,7 +53,7 @@ def main() -> None:
             for marker in (
                 "HEAPS_FIXTURE_OK", "HEAPS_OVERLAY_OVERRIDE_OK", "HEAPS_OVERLAY_PASSTHROUGH_OK",
                 "HEAPS_TRANSFORM_OK", "HEAPS_FORWARD_OK", "HEAPS_STREAM_OK", "HEAPS_LISTING_OK",
-                "HEAPS_LARGE_OK", "HEAPS_CDB_OK", "HEAPS_FRAME_OK",
+                "HEAPS_LARGE_OK", "HEAPS_CDB_OK", "HEAPS_FRAME_OK", "HEAPS_LAYERS_OK",
             ) + (("HEAPS_READBYTES_OK",) if api == "readbytes" else ()):
                 if marker not in result.stdout:
                     raise SystemExit(f"Heaps fixture did not reach {marker}")
