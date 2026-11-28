@@ -52,8 +52,12 @@ from inside a callback wait for the next tick.
 The scheduler has no clock: time is the sum of the `dt` passed to
 `scheduler.tick(dt)`, once per frame. [`heaps`](./heaps.md) ticks it from the
 engine's frame loop, so any Heaps game gets working timers for free. A game
-that pauses can pass a different `dt`, or give a feature its own
-`scheduler.Scheduler()` that only ticks while unpaused.
+that pauses registers `scheduler.pause_when(predicate)`: while the predicate is
+truthy, the seconds clock stands still, so `after`/`every` delays and `until`
+timeouts wait for the game to resume. Frame-counted entries (`frames=True`),
+`next_tick` and polled `until` conditions keep running, since the game is
+still ticking. `dcmod` registers one for Dead Cells' own pause state. You can
+also give a feature its own `scheduler.Scheduler()` for a separately advancing clock.
 
 ## `modcore.get_logger()`
 

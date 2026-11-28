@@ -17,7 +17,10 @@ per frame; `heaps` does so from the engine's frame loop, and a game-specific
 base library (or a test) can drive it however it likes. Time is the sum of
 the `dt` values passed to `tick` (seconds), so a game that pauses or
 fast-forwards simply passes a different `dt`. `tick()` with no argument
-measures real elapsed time instead. Callback exceptions are logged with the
+measures real elapsed time instead. A game that pauses can register
+`pause_when(predicate)`: while any predicate is truthy the seconds clock stands
+still (timers and `until` timeouts wait), while frame-counted entries,
+`next_tick` and polled `until` conditions keep running. Callback exceptions are logged with the
 owning mod's id and never stop other callbacks.
 """
 
@@ -65,6 +68,7 @@ class Scheduler:
         self._timed: list[tuple[float, int, _Entry]] = []
         self._framed: list[tuple[float, int, _Entry]] = []
         self._polled: list[_Entry] = []
+        self._pause_predicates: list[Callable[[], Any]] = []
 
     def __len__(self) -> int:
         return sum(1 for heap in (self._timed, self._framed) for item in heap if not item[2].cancelled) + sum(
@@ -98,6 +102,27 @@ class Scheduler:
         self._push(entry)
         return self._register(entry)
 
+    def pause_when(self, predicate: Callable[[], Any]) -> Registration:
+        """Stop the seconds clock on every tick where `predicate()` is truthy.
+        A predicate that raises is logged and counts as not paused. Closing the
+        returned `Registration` (or unloading the owning mod) removes it."""
+        if not callable(predicate):
+            raise TypeError("Pause predicate must be callable")
+        self._pause_predicates.append(predicate)
+        registration = Registration(lambda: self._pause_predicates.remove(predicate))
+        return registration
+
+    @property
+    def paused(self) -> bool:
+        """Whether any pause predicate currently holds."""
+        for predicate in tuple(self._pause_predicates):
+            try:
+                if predicate():
+                    return True
+            except Exception:
+                _log.exception("Scheduler pause predicate failed")
+        return False
+
     def next_tick(self, callback: Callable[..., Any], *args: Any) -> Registration:
         return self.after(0, callback, *args, frames=True)
 
@@ -128,7 +153,8 @@ class Scheduler:
             now = time.monotonic()
             dt = 0.0 if self._last_real is None else now - self._last_real
             self._last_real = now
-        self.time += dt
+        if not (self._pause_predicates and self.paused):
+            self.time += dt
         self.frame += 1
 
         due: list[_Entry] = []
@@ -197,4 +223,5 @@ after = shared.after
 every = shared.every
 next_tick = shared.next_tick
 until = shared.until
+pause_when = shared.pause_when
 tick = shared.tick

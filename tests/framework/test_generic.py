@@ -67,6 +67,35 @@ class StorageTests(unittest.TestCase):
             storage.data_dir()
 
 
+class SchedulerPauseTests(unittest.TestCase):
+    def test_pause_stops_seconds_clock_only(self):
+        s = Scheduler()
+        paused = [True]
+        s.pause_when(lambda: paused[0])
+        seen = []
+        s.after(1.0, lambda: seen.append("timed"))
+        s.after(2, lambda: seen.append("frames"), frames=True)
+        s.next_tick(lambda: seen.append("next"))
+        for _ in range(3):
+            s.tick(5.0)
+        self.assertEqual(seen, ["next", "frames"])
+        paused[0] = False
+        s.tick(1.0)
+        self.assertEqual(seen, ["next", "frames", "timed"])
+
+    def test_pause_predicate_errors_count_as_unpaused_and_can_be_closed(self):
+        s = Scheduler()
+        s.pause_when(lambda: 1 / 0)
+        seen = []
+        s.after(1.0, lambda: seen.append(1))
+        with self.assertLogs("modcore.scheduler", "ERROR"):
+            s.tick(2.0)
+        self.assertEqual(seen, [1])
+        reg = s.pause_when(lambda: True)
+        reg.close()
+        self.assertEqual(len(s._pause_predicates), 1)  # only the failing one remains
+
+
 class SchedulerTests(unittest.TestCase):
     def test_after_every_and_frames(self):
         clock = Scheduler()
