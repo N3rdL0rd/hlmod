@@ -123,9 +123,10 @@ The crash report (`hlmod_crash_<YYYYmmdd_HHMMSS>.txt`, in `crash_dir`, by defaul
 the working directory) holds the reason, the hlmod version, the bytecode SHA-256,
 the time and thread, the policy, the loaded mods, the Python traceback and the HL
 stack. See [Global configuration](./configuration.md#the-hlmod-table) for the settings.
-Windows and macOS builds share the code but the watchdog and `exit` paths have
-only been exercised on Linux.
+Windows and macOS builds share the code. The Windows watchdog and `exit` paths
+(including the crash report file) have been exercised only on a MinGW build under
+Wine, not on real Windows; macOS has not been run.
 
 ## The profiler is Linux-tested only
 
-`hlmod.profile_start`/`profile_end` (see [The sampling profiler](./profiler.md)) are regression-tested on Linux only. The Windows path (thread suspension instead of a signal) and the macOS path share the session logic but have not been run. Calling `profile_start` while a session runs, or `profile_end` with none running, raises `RuntimeError`. A session is stopped (and written) when the game exits, but an abnormal exit loses it.
+`hlmod.profile_start`/`profile_end` (see [The sampling profiler](./profiler.md)) are regression-tested on Linux. The Windows path (thread suspension instead of a signal) has run only from a MinGW build under Wine, and the nightly runs it on the Windows legs without blocking them; the macOS path shares the session logic but has not been run. Calling `profile_start` while a session runs, or `profile_end` with none running, raises `RuntimeError`. A session is stopped (and written) when the game exits, but an abnormal exit loses it.
