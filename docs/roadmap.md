@@ -77,6 +77,50 @@ Things that pass their tests but were never seen in the real game:
 - **Saves.** Mod slot data does not follow Steam Cloud (dcmod warns once). A design exists in
   `reports/cloud-sync-design.md` (opt-in `saves.sync(...)`, one bundle per slot written through
   the game's own `File.saveBytes`); it is not implemented.
+- **`hscript`.** Done in part: `dcmod.scripts` (setting `run_workshop_scripts`, off by default) runs
+  hscript files from `<Workshop mod>/hlmod/*.hx` with the game's stock interpreter and gives them an
+  `Hlmod` object (events, timers, per-mod storage, read-only data), see `docs/dcmod-scripts.md`.
+  Not done: the game's own level-generation scripts (`Scripts/Struct`) still see no `Hlmod`, scripts cannot
+  add data/assets/hooks, no sandbox beyond the closed global scope, and a second level/run and a real
+  Workshop item were not exercised live (`reports/hscript-exposure.md` has the background).
+- **`hxbit`.** A save/load round trip of a Python-subclass instance (see
+  `reports/hxbit-hooking.md`: expected to reload as the base class, unobserved).
+- **Assets.** Replaced images of different dimensions rendering; audible results of replaced
+  sounds; `heaps.transform` on a large real music file.
+
+## 2. Platforms
+
+- **Windows.** Compile and run the MSVC leg; `tests/uncaught` and `tests/profiler` on real
+  Windows (watchdog, `_exit`, thread suspension); the wide-character path code with a non-ASCII
+  user directory; the stderr redirection in `console_proxy.c`; stub file names that differ only by
+  case. The new profiler CI step is `continue-on-error`.
+- **macOS.** Not supported. See `reports/macos.md` (gitignored, local) for the assessment:
+  hardened-runtime/signing vs. code patching, `DYLD_*`, an embedded Python bundle, and the
+  x86-64-under-Rosetta route.
+- **x86-64 only.** Native hooks use an x86-64 prologue decoder; aarch64 is out of scope for this branch.
+
+## 3. `dcmod` gaps
+
+- **Events.** Hero attack/dash/jump have no single-call hook point (poll `hero_update`).
+- **Weapons.** `clone_weapon`/`weapons.define` re-link paired weapons (`linked="clone"`: the
+  22 linked weapons are cloned as closed sets with derived partner ids; partners get factories).
+  What remains is class code that hard-codes ids (`CrossBowOffHand` ammo refill, snake sword
+  swap, `CombinedTickScythe`: `data.CLASS_LITERALS`), which a copy still reaches the originals
+  through. `FlyingSword` has a weapon row but no entry in `weapon_classes.json`.
+- **Debug commands.** `game <seed>` works (dcmod replaces the game's command; the seed reaches
+  `User.newGame` through a hook, `options.debug` stays null). Runs using debug commands can still
+  unlock achievements and send run stats; the game has no cheat flag, so a dcmod-side marker
+  would be needed.
+- **Options widgets.** No free text or number typing (the game has no such options widget).
+  `menu.radio` (single-choice rows from `addRadioWidget`; `addRadioLangWidget` is hard-wired
+  to the language and not usable) and `menu.keybind` (a mod's own actions, saved per mod in
+  `modcore.storage`, read with `dcmod.keys`) exist. The game's keyboard/gamepad rows cannot
+  take a mod action (fixed 38-action index into `BindingProfiles`), so the keybind row is a
+  simple widget with its own capture: no modifier combinations, one key and one pad button
+  per action, pad buttons shown as numbers, and not yet played through in a real game.
+- **Saves.** Mod slot data does not follow Steam Cloud (dcmod warns once). A design exists in
+  `reports/cloud-sync-design.md` (opt-in `saves.sync(...)`, one bundle per slot written through
+  the game's own `File.saveBytes`); it is not implemented.
 - **`hscript`.** The game's mod layer is Workshop-only and exposes a hard whitelist to scripts.
   `reports/hscript-exposure.md` recommends a `dcmod.scripts` MVP (expose registry plus the
   `exposeTypesAndFunctions` hook plus a `load_dir` helper); not implemented.

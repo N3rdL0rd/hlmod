@@ -29,6 +29,9 @@ logged, and a game build that lacks a hooked function only disables the events
 that need it (with a warning). All arguments are the game's own objects
 (`stubs.en.Hero`, `stubs.en.Mob`, ...), so every field and method is available.
 
+Steam Workshop (hscript) mods can subscribe to every event on this page too, behind an off-by-default
+setting with a code-execution warning: see [dcmod hscript mods](./dcmod-scripts.md).
+
 ## Hero
 
 | Event | Fires |

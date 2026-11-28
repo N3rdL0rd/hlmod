@@ -29,7 +29,8 @@ function disables that one feature with a warning.
 
 ## Events (`dcmod.events`)
 
-The full list (hero, mob, level, loot and item events) is in [dcmod events](./dcmod-events.md); the core ones are:
+The full list (hero, mob, level, loot and item events) is in [dcmod events](./dcmod-events.md); the core ones are below.
+Workshop hscript mods can listen to all of them with `run_workshop_scripts` on: see [dcmod hscript mods](./dcmod-scripts.md).
 
 | Event | Fires |
 |---|---|
@@ -142,7 +143,8 @@ changes the functions they target.
 Stored in `hlmod.toml` under `[dcmod]`: `remove_news`, `hide_controller_warning`,
 `skip_logos`, `block_score_submission`, `game_debug_commands` (off; the game's own
 [debug commands](./dcmod-console.md#the-games-own-debug-commands), forces score blocking), `ingame_logs`, `custom_build_text`,
-`log_color` (a colour row on the dcmod options page) and `predictable_stamp`. `predictable_stamp` is **off** by default:
+`log_color` (a colour row on the dcmod options page), `run_workshop_scripts` (off; lets Steam Workshop mods run hscript on every
+event, third-party code: [dcmod hscript mods](./dcmod-scripts.md), with `workshop_script_mods` and `workshop_script_dirs`) and `predictable_stamp`. `predictable_stamp` is **off** by default:
 its fixed value belongs to a single game build, and on any other the game
 rejects its own `res.pak`; dcmod ignores it on builds not verified for it. See
 [accepted game builds](./dcmod-builds.md).
