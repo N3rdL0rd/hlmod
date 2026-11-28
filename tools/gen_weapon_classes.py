@@ -8,7 +8,8 @@ The game builds a weapon from an item id in one hard-coded `switch`
 to know which class `"NunchuckPan"` maps to, so this tool decompiles that
 function once per game build and records the table, keyed by the SHA-256 of
 the (unpatched) `hlboot.dat`. Other builds already in the file are kept, so
-the file can carry several game versions. Needs only the vendored crashlink
+the file can carry several game versions. It also prints a ready-to-paste
+`Build(...)` record for `mods/dcmod/builds.py` (see docs/dcmod-builds.md). Needs only the vendored crashlink
 (no game running); takes about a minute.
 
 Without a path it looks for the Steam install (`HLMOD_GAME_DIR` or the default
@@ -93,6 +94,12 @@ def main() -> int:
     document["builds"][sha] = {"source": path.name, "weapons": table}
     args.output.write_text(render(document), encoding="utf-8")
     print(f"{args.output}: {len(table)} weapon ids for build {sha[:12]}")
+    print(f"\nPaste into BUILDS in mods/dcmod/builds.py (fill in version/date/git; list only the "
+          f"features you checked on this build):\n\n"
+          f'    Build("{sha}", "steam-<version> (git <hash>)", version="", date="", git="",\n'
+          f'          verified=frozenset({{"weapon_table"}})),\n')
+    print('Features: hooks (every hook resolves), weapon_table (just generated), predictable_stamp '
+          '(needs the build\'s getPakStampHash value in hooks.py).')
     return 0
 
 

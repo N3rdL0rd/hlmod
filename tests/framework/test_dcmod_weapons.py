@@ -39,6 +39,8 @@ _package.__path__ = [str(ROOT / "mods" / "dcmod")]
 sys.modules["dcmod_t"] = _package
 data = _load("dcmod_t.data", "mods/dcmod/data.py")
 _package.data = data
+builds = _load("dcmod_t.builds", "mods/dcmod/builds.py")
+_package.builds = builds
 weapons = _load("dcmod_t.weapons", "mods/dcmod/weapons.py")
 
 
@@ -85,14 +87,14 @@ class TableTests(unittest.TestCase):
         self.assertEqual(build["Lantern"], ["tool.weap.dual.LanternMelee"])
 
     def test_unknown_build_explains_how_to_regenerate(self):
-        weapons._table_cache, weapons._build_sha = None, "0" * 64
+        weapons._table_cache, builds._sha = None, "0" * 64
         try:
             with self.assertRaisesRegex(weapons.WeaponTableError, "gen_weapon_classes.py"):
                 weapons.classes()
             with self.assertRaisesRegex(weapons.WeaponTableError, "gen_weapon_classes.py"):
                 weapons.define("X", base="Pan")
         finally:
-            weapons._table_cache, weapons._build_sha = None, None
+            weapons._table_cache, builds._sha = None, None
 
 
 class DefineTests(unittest.TestCase):

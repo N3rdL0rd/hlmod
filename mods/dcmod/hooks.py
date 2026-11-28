@@ -6,7 +6,7 @@ from stubs import ui
 from stubs import h2d
 from stubs.pr import Game, TitleScreen
 from stubs.ui import NewsPanel
-from . import console, events, globals, lang, menu, saves, weapons
+from . import builds, console, events, globals, lang, menu, saves, weapons
 from .settings import settings
 from .util import log
 
@@ -32,9 +32,22 @@ def hook_titlescreen_setMiscTexts(self: HookContext[[TitleScreen], None], this: 
     if settings.custom_build_text:
         this.build.set_text(this.build.text + " " + globals.BUILD_TEXT)
 
+_stamp_warned = False
+
+def _warn_stamp_once(error: Exception) -> None:
+    global _stamp_warned
+    if not _stamp_warned:
+        _stamp_warned = True
+        log(f"predictable_stamp ignored: {error}")
+
 @hook("tools.pak.$PakUtils.getPakStampHash", optional=True, safe=True)
 def hook_pakutils_getPakStampHash(self: HookContext[[], str]) -> str:
     if not settings.predictable_stamp:
+        return self.call_next()
+    try:
+        builds.require("predictable_stamp")
+    except builds.BuildError as error:
+        _warn_stamp_once(error)
         return self.call_next()
     return "0022228129b0973a12d14548434b3741debcd3a38734f1e0dd1f3b3f7acdd91c" # for commit 50ed44f, latest v35. in case you fuck something up version-wise ;)
 
