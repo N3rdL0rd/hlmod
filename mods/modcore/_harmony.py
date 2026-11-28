@@ -69,7 +69,7 @@ def _resolve(cls: type, name: str) -> Callable | None:
 
 
 def prefix_hook(target, *, priority: int = 0, owner: Mod | None = None, optional: bool = False,
-                safe: bool = False, allow_refs: bool = False):
+                safe: bool | None = None, allow_refs: bool = False):
     """Decorator: `def fn(*args) -> None | Literal[False] | tuple[Any, ...]`.
 
     Returning `False` skips the original call (and any lower-priority hook or
@@ -86,7 +86,7 @@ def prefix_hook(target, *, priority: int = 0, owner: Mod | None = None, optional
 
 
 def postfix_hook(target, *, priority: int = 0, owner: Mod | None = None, optional: bool = False,
-                 safe: bool = False, allow_refs: bool = False):
+                 safe: bool | None = None, allow_refs: bool = False):
     """Decorator: `def fn(result, *args) -> Any | None`.
 
     A non-`None` return value replaces the result; returning `None` keeps the
@@ -103,7 +103,7 @@ def postfix_hook(target, *, priority: int = 0, owner: Mod | None = None, optiona
 
 
 def patch(target, *, priority: int = 0, owner: Mod | None = None, optional: bool = False,
-          safe: bool = False, allow_refs: bool = False):
+          safe: bool | None = None, allow_refs: bool = False):
     """Class decorator mirroring C# Harmony's `[HarmonyPatch]` convention:
     decorate a class defining an optional `prefix`/`postfix` (plain function
     or `@staticmethod`, matching Harmony's static `Prefix`/`Postfix`). At

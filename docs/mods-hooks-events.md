@@ -370,7 +370,12 @@ target with no signature to bind against.
 ## Hooks that cannot take the game down: `safe` and `optional`
 
 A hook is a callback running inside the game's own call stack, so a bug in it
-is normally a crash in the game. Two keyword arguments to `hook`,
+would normally be a crash in the game. **Hooks are safe by default**: an
+exception in your callback is logged with the mod id and traceback, and the
+call carries on. Pass `safe=False` to a hook that must stop the call when it
+fails, or set the environment variable `HLMOD_STRICT_HOOKS=1` while developing
+to flip the default so every unmarked hook fails loudly (explicit `safe=True`
+still wins). Two keyword arguments to `hook`,
 `register_hook`, `prefix_hook`, `postfix_hook` and `patch` turn the common
 failure modes into log lines:
 
@@ -379,7 +384,7 @@ failure modes into log lines:
 def no_scores(context): ...
 ```
 
-- **`safe=True`** - if your callback raises, the error is logged (with the
+- **`safe`** (default `True`) - if your callback raises, the error is logged (with the
   mod id) and the call carries on as if you had not interfered: the rest of
   the chain and the original run if you had not called `call_next` yet, or
   the result you already got is kept if you had. An exception thrown by the

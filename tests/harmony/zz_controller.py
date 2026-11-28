@@ -178,7 +178,7 @@ def verify(context: HookContext[[], None]) -> None:
         raise KeyError("downstream failure")
 
     outer = register_hook(Calculator.negate, lambda context, a: context.call_next(a), safe=True, priority=5)
-    inner = register_hook(Calculator.negate, downstream)
+    inner = register_hook(Calculator.negate, downstream, safe=False)
     try:
         Calculator.negate(1)
     except Exception as error:
@@ -188,6 +188,32 @@ def verify(context: HookContext[[], None]) -> None:
     assert len(capture.records) == 2, "a propagated downstream error is not a safe-hook failure"
     outer.close()
     inner.close()
+
+    # Hooks are safe by default; `safe=False` and HLMOD_STRICT_HOOKS opt out.
+    default = register_hook(Calculator.negate, lambda context, a: 1 / 0)
+    assert Calculator.negate(4) == -4, "hooks must be safe by default"
+    default.close()
+    explicit = register_hook(Calculator.negate, lambda context, a: 1 / 0, safe=False)
+    try:
+        Calculator.negate(4)
+    except (ZeroDivisionError, RuntimeError):
+        pass
+    else:
+        raise AssertionError("safe=False must let the error propagate")
+    explicit.close()
+    import os
+    os.environ["HLMOD_STRICT_HOOKS"] = "1"
+    try:
+        strict = register_hook(Calculator.negate, lambda context, a: 1 / 0)
+    finally:
+        del os.environ["HLMOD_STRICT_HOOKS"]
+    try:
+        Calculator.negate(4)
+    except (ZeroDivisionError, RuntimeError):
+        pass
+    else:
+        raise AssertionError("HLMOD_STRICT_HOOKS must make hooks unsafe by default")
+    strict.close()
 
     # Optional named targets that do not exist are skipped, not fatal.
     skipped = register_hook("$Nope.doesNotExist", lambda context: None, optional=True)

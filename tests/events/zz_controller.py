@@ -72,7 +72,7 @@ def verify(context: HookContext[[FixtureGame], None], game: FixtureGame) -> None
         ctx.call_next(value)
         raise ValueError("intentional composed hook failure")
 
-    broken = register_hook(FixtureGame.update, fails_after_next, priority=100)
+    broken = register_hook(FixtureGame.update, fails_after_next, priority=100, safe=False)
     before = game.ticks
     caught = hlmod.call(hlmod.findex_for_name("$EventsFixture.caughtUpdate"), (game,))
     assert caught is True

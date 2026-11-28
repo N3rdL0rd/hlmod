@@ -1,6 +1,7 @@
 """One native dispatcher per function, composed from removable Python hooks."""
 
 import logging
+import os
 from dataclasses import dataclass
 from collections.abc import Sequence
 from importlib import import_module
@@ -194,8 +195,12 @@ def _check_hookable(native: Any, findex: int, allow_refs: bool) -> None:
                 f"allow_refs=True if every caller supplies a heap reference.")
 
 
+def _strict_hooks() -> bool:
+    return os.environ.get("HLMOD_STRICT_HOOKS", "") not in ("", "0")
+
+
 def register_hook(target, callback: Callable, *, priority: int = 0,
-                  owner: Mod | None = None, optional: bool = False, safe: bool = False,
+                  owner: Mod | None = None, optional: bool = False, safe: bool | None = None,
                   allow_refs: bool = False) -> Registration:
     """Install `callback` on a function's hook chain.
 
@@ -204,7 +209,9 @@ def register_hook(target, callback: Callable, *, priority: int = 0,
     for hooks on version-sensitive game functions, where a missing target
     should disable one feature, not abort startup.
 
-    `safe=True`: if the callback raises, the error is logged with the mod's
+    `safe` (default True unless the environment variable `HLMOD_STRICT_HOOKS`
+    is set to a non-empty, non-"0" value, which flips the default to False for
+    development): if the callback raises, the error is logged with the mod's
     id and the call carries on as if the hook had not interfered - the rest
     of the chain and the original run if the callback had not called
     `call_next` yet, or the result it already got if it had. Exceptions
@@ -215,6 +222,8 @@ def register_hook(target, callback: Callable, *, priority: int = 0,
     observe or decorate, so a bug in a mod cannot take the game down with it;
     leave it off when a failed hook must stop the call.
     """
+    if safe is None:
+        safe = not _strict_hooks()
     if not callable(callback):
         raise TypeError("Hook callback must be callable")
     if not isinstance(priority, int):
@@ -286,7 +295,7 @@ def register_hook(target, callback: Callable, *, priority: int = 0,
 
 
 def hook(target, *, priority: int = 0, owner: Mod | None = None, optional: bool = False,
-         safe: bool = False, allow_refs: bool = False):
+         safe: bool | None = None, allow_refs: bool = False):
     def decorator(callback: Callable) -> Callable:
         register_hook(target, callback, priority=priority, owner=owner, optional=optional, safe=safe,
                       allow_refs=allow_refs)
