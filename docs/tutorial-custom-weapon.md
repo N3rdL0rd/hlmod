@@ -6,47 +6,43 @@ sidebar_position: 19.6
 
 This is hlmod's version of DCCM's `SampleWeapon` tutorial: a new weapon,
 `OtherDashSword`, that is a Dash Sword with a twist (here: +10 cells every
-fixed update while equipped), registered with the game and droppable on
+fixed update while equipped), registered with the game, part of the normal loot pools, and droppable on
 demand. The whole mod is one file, [`examples/other_dash_sword.py`](https://github.com/N3rdL0rd/hlmod/blob/main/examples/other_dash_sword.py), with no build step.
 
 ## The mod
 
 ```python
-MOD_INFO = {"id": "other_dash_sword", "dependencies": ["dcmod"]}
+MOD_INFO = {"id": "other_dash_sword", "name": "Other Dash Sword", "version": "1.0.0",
+            "dependencies": ["dcmod"]}
 
-import hlmod
-from dcmod import console, data, weapons
-from hlobj import HlEnum
-from stubs.en.inter import ItemDrop
-from stubs.pr import Game
-from stubs.tool import InventItem
+from dcmod import console, weapons
 from stubs.tool.weap import DashSword
 
 ITEM_ID = "OtherDashSword"
 
-# 1. Game data: copy the Dash Sword's `item` and `weapon` rows under a new id.
-data.clone_weapon("DashSword", ITEM_ID, item={"name": "Other Dash Sword"})
 
-# 2. Behaviour: an ordinary Python subclass of the game's weapon class.
+# 1. Behaviour: an ordinary Python subclass of the game's own weapon class.
 class OtherDashSword(DashSword):
     def fixedUpdate(self) -> None:
         super().fixedUpdate()
         self.owner.addCells(10, None)
 
-# 3. Tell the game which class to build for our id.
-@weapons.register(ITEM_ID)
-def make_weapon(hero, item):
-    return OtherDashSword(hero, item)
 
-# 4. A way to get one: the console command `/otherdash` drops it at your feet.
+# 2. Registration: one call copies the Dash Sword's game data under a new id, sets the texts,
+#    tells the game to build our class for that id, and puts the weapon in the normal loot pools.
+weapons.define(
+    ITEM_ID, base=OtherDashSword, data_from="DashSword",
+    name="Other Dash Sword",
+    description="Gives you 10 cells every frame. A test weapon from the hlmod tutorial.",
+    flavor="Made with Python.",
+)
+
+
+# 3. A way to get one: the console command `/otherdash` drops it at the hero's feet.
 @console.command("otherdash", "Drop an Other Dash Sword at your feet")
-def drop_weapon():
-    hero = Game.ME.hero
-    kind = HlEnum.create(hlmod.type_index_for_name("tool.InventItemKind"), "Weapon", ITEM_ID)
-    drop = ItemDrop(hero._level, hero.cx, hero.cy, InventItem(kind), True, None)
-    drop.init()
-    drop.onDropAsLoot()
-    drop.dx = hero.dx
+def drop_weapon() -> None:
+    weapons.drop(ITEM_ID)
+    console.log(f"Dropped {ITEM_ID}")
 ```
 
 ## Running it
@@ -73,9 +69,9 @@ Edit the file and restart (or use [`just dev`](./dev-loop.md)) to iterate.
 | | DCCM `SampleWeapon` | hlmod |
 |---|---|---|
 | Toolchain | .NET 10 SDK, MDK NuGet package, `install.ps1`, a `.csproj`, a compile step per change | none; one `.py` file, hot reload |
-| Files | `SimpleMod.cs`, `OtherDashSword.cs`, `Hook_WeaponCreate.cs`, `.csproj`, `data.cdb`, `res.pak` | 1 file (about 50 lines) |
-| Registering the weapon | write a hook on `tool.$Weapon.create` yourself, keep a `Dictionary` of factories, and enable it | `@weapons.register("Id")` |
-| Game data | ship a **complete modified `data.cdb`** (3.9 MB) inside a `res.pak` built with `DCCMTool`; two mods editing it conflict, so merging is a separate tool step | `data.clone_weapon(...)`: a patch applied as the game reads the file, so mods compose |
+| Files | `SimpleMod.cs`, `OtherDashSword.cs`, `Hook_WeaponCreate.cs`, `.csproj`, `data.cdb`, `res.pak` | 1 file (about 30 lines) |
+| Registering the weapon | write a hook on `tool.$Weapon.create` yourself, keep a `Dictionary` of factories, and enable it | `weapons.define("Id", base=...)` |
+| Game data | ship a **complete modified `data.cdb`** (3.9 MB) inside a `res.pak` built with `DCCMTool`; two mods editing it conflict, so merging is a separate tool step | `weapons.define(...)` (via `data.clone_weapon`): a patch applied as the game reads the file, so mods compose |
 | Subclassing a game class | C# subclass, plus an `IHxbitSerializable<object>` stub so saves keep working | Python subclass; no serialization stub needed |
 | Nullable/by-ref params | `new Ref<bool>(ref flag)` | `None` |
 | Strings | `.AsHaxeString()` everywhere | plain `str` |
