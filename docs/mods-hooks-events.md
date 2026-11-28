@@ -394,7 +394,8 @@ def no_scores(context): ...
 Independently of both flags, `register_hook` refuses a target Python cannot
 receive: a function with an optional/nullable primitive parameter
 (`?x:Int`, `Null<Bool>`, shown as `Ref` in decompiler output) gets that value
-as a pointer into the caller's stack frame, which cannot be passed to Python.
+as a pointer into the caller's stack frame, which cannot be passed to Python
+(calling such a function from Python is fine: pass a plain `bool`/`int`/`float`).
 Hooking it raises `UnhookableTarget` naming the parameter, at registration,
 instead of crashing the first time the game calls it. Hook a caller or a
 neighbouring function with plain parameters.

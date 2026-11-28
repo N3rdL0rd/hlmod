@@ -125,6 +125,10 @@ class HlRef(Generic[T]):
     Creation requires a reference (HREF) type index, not an inferred Python
     type. Stack-backed native borrows are rejected: retaining them past the
     native call would otherwise allow access to expired stack storage.
+
+    Calls do not need one for a defaulted primitive parameter (`x:Int = 5`):
+    a plain `bool`/`int`/`float` or `None` is boxed automatically. A true
+    by-reference `hl.Ref<T>` parameter still requires an `HlRef`.
     """
 
     def __init__(self, pointer: HlPtr) -> None:

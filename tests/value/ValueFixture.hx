@@ -68,6 +68,15 @@ class ValueFixture {
         return total;
     }
 
+    static function defaultInt(count:Int = 5):String { return "int:" + count; }
+    static function defaultBool(flag:Bool = true):String { return "bool:" + flag; }
+    static function defaultFloat(amount:Float = 1.5):String { return "float:" + amount; }
+    static function defaults(count:Int = 5, label:String, flag:Bool = true):String {
+        return label + "/" + defaultInt(count) + "/" + defaultBool(flag);
+    }
+    static function nullableInt(?count:Int):String { return count == null ? "null" : "int:" + count; }
+    static function readRef(value:hl.Ref<Int>):Int { return value.get(); }
+
     static function main():Void {
         var record = makeRecord();
         pythonChecks(Payload(42, "native"), record, new ValueChild());

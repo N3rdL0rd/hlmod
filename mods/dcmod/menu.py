@@ -57,26 +57,11 @@ def _guarded(owner: Mod | None, what: str, function: Callable[..., Any], default
     return run
 
 
-def _nullable(method: Callable[..., Any], position: int, value: Any) -> Any:
-    """Box `value` for a nullable-primitive parameter (a typed native reference
-    in the stubs: `HlRef[Any] | None`). `position` counts `this` as 0."""
-    from hlmod import function_type_index, inspect_native
-    from hlobj import HlRef
-
-    arguments = inspect_native(function_type_index(method.__hl_findex__))["arguments"]
-    return HlRef.create(arguments[position]["type_index"], value)
-
-
-def _indent(options: Any) -> Any:
-    """The game's own simple rows pass 5 as their text offset; without it the row sits a few pixels left."""
-    return _nullable(type(options).addSimpleWidget, 4, 5)
-
-
 def _simple_row(options: Any, label: str, description: str | None, callback: Callable[[], None],
                 flow: Any) -> Any:
     """`addSimpleWidget` with the game's own text offset, and the subtitle
     pushed in a little further so it reads as belonging to the title."""
-    widget = options.addSimpleWidget(label, description, callback, _indent(options), flow)
+    widget = options.addSimpleWidget(label, description, callback, 5, flow)  # 5: the game's own text offset
     if description:
         try:
             kids = widget.children  # the widget's vertical flow (title, then subtitle) is its last child
@@ -110,8 +95,7 @@ class PageBuilder:
             return state["on"]
 
         options = self._options
-        options.addToggleWidget(label, description, flip,
-                                _nullable(type(options).addToggleWidget, 4, state["on"]), self._flow)
+        options.addToggleWidget(label, description, flip, state["on"], self._flow)
 
     def button(self, label: str, on_click: Callable[[], None], *, description: str | None = None) -> None:
         """A row that calls `on_click()` when chosen."""

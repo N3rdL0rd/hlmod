@@ -89,10 +89,10 @@ Where hlmod is **harder**, honestly:
   proxies give IntelliSense with real types; hlmod's stubs type many
   parameters as opaque (`_T83 | None`), so you learn what `InventItem` takes by
   reading the stub or the game's code.
-- **Nullable primitives are not free.** Plain `None` works for "use the
-  default", but passing an actual value to a nullable-primitive parameter needs
-  a boxed `HlRef` (see `dcmod.menu` for an example), where DCCM's `Ref<bool>`
-  works everywhere.
+- **Optional primitives are mostly free.** Plain `None` means "use the
+  default", and a plain `bool`/`int`/`float` is boxed for you when the
+  parameter is a defaulted primitive or `Null<T>` (see `dcmod.menu`). Only a real
+  by-reference `hl.Ref<T>` parameter still needs a hand-built `HlRef`.
 - **Python subclasses of native classes are newer ground** than C# subclasses.
   Overrides of methods Haxe inlined cannot be intercepted, and a mistake in
   one surfaces as a Python traceback inside the game rather than a compile
