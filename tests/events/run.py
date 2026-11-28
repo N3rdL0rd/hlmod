@@ -68,17 +68,19 @@ def _check_load_failure_banner(root, fixture, args) -> None:
         result = subprocess.run(
             [str(args.hl.resolve()), str(bytecode)], cwd=work,
             env={**os.environ, "PYTHONUNBUFFERED": "1"},
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=60,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60,
         )
         if result.returncode == 0:
             raise SystemExit("Load-failure fixture unexpectedly exited with status 0")
+        # One merged stream: on Windows hlmod routes Python's stderr (the traceback) into C stdout
+        # (console_proxy.c), so only the interleaving of both streams shows the order.
         banner = "Failed to load mod 'broken_mod' - aborting startup:"
-        banner_index = result.stderr.find(banner)
-        traceback_index = result.stderr.find("Traceback")
+        banner_index = result.stdout.find(banner)
+        traceback_index = result.stdout.find("Traceback")
         if banner_index < 0:
-            raise SystemExit(f"Load-failure banner missing from stderr:\n{result.stderr}")
+            raise SystemExit(f"Load-failure banner missing from the output:\n{result.stdout}")
         if traceback_index < 0 or banner_index > traceback_index:
-            raise SystemExit(f"Load-failure banner did not precede the traceback:\n{result.stderr}")
+            raise SystemExit(f"Load-failure banner did not precede the traceback:\n{result.stdout}")
         print("LOAD_FAILURE_BANNER_OK", flush=True)
 
 
