@@ -11,11 +11,13 @@ init path it took (`hxd.res.Loader` can't work without it, and DCE can't
 strip an interface something else still dispatches through).
 
 This module hooks the first call into `hxd.res.Loader` (`load`, `loadCache`,
-`exists`), and wraps `Loader.fs` in an overlay that
-checks a list of mod-registered directories for a matching loose file before
-falling back to the game's own filesystem - the same "loose files shadow
-the packed/embedded originals" workflow Heaps itself uses for local dev
-builds, just generalized to any number of independently-installed mods.
+`exists`), and wraps `Loader.fs` in an overlay that consults the layered
+filesystem (`heaps.fs`, see `layers.py`: `replace()` registrations, then
+mod-mounted `.pak` archives and loose directories ordered by priority)
+before falling back to the game's own filesystem - the same "loose files
+shadow the packed/embedded originals" workflow Heaps itself uses for local
+dev builds, generalized to any number of independently-installed mods and
+to the way Heaps games layer `.pak` files.
 
 Overridden and transformed resources are served on every access path the
 game's `FileEntry` offers - `getBytes`/`getText`, the entry's own
@@ -26,10 +28,7 @@ and directories show up in `FileEntry.iterator`, `exists`, `getRoot` and
 `dir`. See `docs/heaps.md` for what Dead Cells really calls.
 """
 
-import fnmatch
 import logging
-import os
-import stat
 from collections.abc import Callable
 from pathlib import Path
 
@@ -38,33 +37,29 @@ from hlobj import HlObject, HlObjectMeta, hltype
 from modcore import Registration, scheduler
 from modcore._lifecycle import _activate
 
-from . import _cache as _bytecache, cdb, events, pak
+from . import cdb, events, layers, pak
 
-MOD_INFO = {"id": "heaps", "version": "0.3.0", "dependencies": ["modcore>=0.2"]}
+MOD_INFO = {"id": "heaps", "version": "0.4.0", "dependencies": ["modcore>=0.2"]}
 
-__all__ = ["add_overlay_dir", "cdb", "configure", "events", "invalidate_cache", "pak", "replace", "transform"]
+__all__ = ["add_overlay_dir", "add_pak", "cdb", "configure", "events", "fs", "invalidate_cache", "layers", "pak",
+           "replace", "transform"]
 
 _log = logging.getLogger("heaps")
 
 _LOADER_HOOKS = ("hxd.res.Loader.load", "hxd.res.Loader.loadCache", "hxd.res.Loader.exists", "hxd.res.Loader.dir")
 _FRAME_HOOKS = ("hxd.$Timer.update", "hxd.App.mainLoop")
 
-_overlay_dirs: list[Path] = []
-_replacements: list[tuple[str, Path, Registration]] = []
-_transform_list: list[tuple[int, int, str, Callable[[str, bytes], bytes], Registration]] = []
-_transform_sequence = 0
 _installed = False
 _OverlayFileSystem: type | None = None
 _OverlayFileEntry: type | None = None
 _bytes_fields: tuple[int, int, int] | None = None
 _overlay_fs = None
 
-# Final bytes of overridden/transformed resources, shared by every access
-# path. `_generation` bumps whenever the cache is cleared so entries notice.
-_max_transform_size = _bytecache.DEFAULT_MAX_TRANSFORM_SIZE
-_cache = _bytecache.ByteCache(_bytecache.DEFAULT_CACHE_SIZE)
-_generation = 0
-_skip_logged: set[str] = set()
+# The layered resource filesystem: replacements, mounted paks and directories
+# in precedence order, the game's own filesystem as the base, the transform
+# chain, and the byte cache shared by every access path (see `layers`).
+fs = layers.LayeredFS()
+fs.activate = _activate
 
 
 def configure(*, max_transform_size: int | None = None, cache_size: int | None = None) -> None:
@@ -73,42 +68,84 @@ def configure(*, max_transform_size: int | None = None, cache_size: int | None =
     `max_transform_size` (default 32 MiB): transforms are applied eagerly - the
     whole original in memory - only to resources up to this size; a bigger
     one (a long music Ogg, say) is left alone with a one-time warning naming
-    it, and the game reads the original as before. A loose override file is
-    always served whatever its size; transforms just skip it.
+    it, and the game reads the original as before. A loose override file or a
+    pak entry is always served whatever its size; transforms just skip it.
 
     `cache_size` (default 128 MiB): bound on the total bytes of rewritten
     resources kept for reuse. Never smaller than `max_transform_size`. A loose
     file bigger than the cache is not held in memory at all: `getBytes` reads
-    it whole, but `open`/`read`/`readBytes` read ranges straight from disk."""
-    global _max_transform_size
-    if max_transform_size is not None:
-        _max_transform_size = max(0, int(max_transform_size))
-        _skip_logged.clear()
-    if cache_size is not None:
-        _cache.set_limit(max(0, int(cache_size)))
-    if _cache.limit < _max_transform_size:
-        _cache.set_limit(_max_transform_size)
-    invalidate_cache()
+    it whole, but `open`/`read`/`readBytes` read ranges straight from disk. A
+    pak entry that no transform touches is never cached either: it is read
+    straight from the memory-mapped archive."""
+    fs.configure(max_transform_size=max_transform_size, cache_size=cache_size)
 
 
 def invalidate_cache() -> None:
     """Forget every cached rewritten resource, so the next read recomputes
-    it. Called automatically when a transform is added or removed; call it
-    yourself if what one of your transforms returns depends on state that
-    just changed."""
-    global _generation
-    _generation += 1
-    _cache.clear()
+    it. Called automatically when a transform, replacement or layer is added
+    or removed; call it yourself if what one of your transforms returns
+    depends on state that just changed."""
+    fs.invalidate()
 
 
-def add_overlay_dir(path: str | Path) -> None:
-    """Register a directory of loose override files, checked in registration
-    order (first-registered wins) before the game's own resources. Safe to
-    call before the game's resource loader exists yet - the directory is
-    just queued until `hxd.Res.init*()` actually runs."""
+def add_overlay_dir(path: str | Path, *, priority: int = layers.DEFAULT_PRIORITY,
+                    name: str | None = None) -> Registration:
+    """Mount a directory of loose override files as a layer, ordered with the
+    pak layers by `priority` (higher wins; a tie goes to the layer mounted
+    first) and always below `replace()`, above the game's own resources.
+    Safe to call before the game's resource loader exists yet - the directory
+    is just queued until `hxd.Res.init*()` actually runs. Mounting a
+    directory that is already mounted does nothing. The returned
+    `Registration` unmounts it; unloading the owning mod does so
+    automatically."""
     resolved = Path(path)
-    if resolved not in _overlay_dirs:
-        _overlay_dirs.append(resolved)
+    existing = next((layer for layer in fs._layers
+                     if isinstance(layer, layers.DirLayer) and layer.root == resolved), None)
+    if existing is not None:
+        return Registration(lambda: None)
+    layer = None
+
+    def remove() -> None:
+        if layer is not None:
+            fs.unmount(layer)
+
+    registration = Registration(remove)
+    layer = fs.mount_dir(resolved, priority=priority, name=name, owner=registration.owner)
+    return registration
+
+
+def add_pak(path: str | Path, *, priority: int = layers.DEFAULT_PRIORITY, name: str | None = None) -> Registration:
+    """Mount a `.pak` archive as a layer on top of the game's resources, the
+    way Heaps games layer their own paks - but without touching the game's
+    `res.pak`. Every file in it is served as if it lay in the resource
+    tree: an entry at a path the game already has replaces it, a new path
+    becomes loadable, directories merge in listings, `heaps.transform` and
+    `heaps.cdb` apply to it like to any resource.
+
+    Layers are ordered by `priority` (higher wins; a tie goes to the layer
+    mounted first), together with `add_overlay_dir` directories; `replace()`
+    is above all of them and the game's own files below (see
+    `docs/heaps.md`). A path in two layers with different content logs one
+    warning naming both. The archive is memory-mapped and read lazily, so
+    it can be gigabytes; it is opened here (a missing or corrupt file
+    raises `FileNotFoundError` / `heaps.pak.PakError` immediately - there is
+    no 2 GiB limit, unlike the game's own reader), and stays mapped until
+    the returned `Registration` is closed or the owning mod unloads. Safe to
+    call before the game's resource loader exists. `name` defaults to
+    `<mod id>:<file name>`."""
+    layer = None
+
+    def remove() -> None:
+        if layer is not None:
+            fs.unmount(layer)
+
+    registration = Registration(remove)
+    try:
+        layer = fs.mount_pak(Path(path), priority=priority, name=name, owner=registration.owner)
+    except BaseException:
+        registration.close()
+        raise
+    return registration
 
 
 def replace(resource: str, file: str | Path) -> Registration:
@@ -116,29 +153,21 @@ def replace(resource: str, file: str | Path) -> Registration:
     `resource` (`sfx/weapon/hit.wav`), on every access path (`getBytes`,
     `open`/`read`, `readBytes`). The file is read from disk as the game
     reads it (an edit shows up on the next load, no reload) and may be any
-    size. First-registered wins, and beats a loose file in an overlay
-    directory. The replacement is read by path, but only files from
-    `add_overlay_dir` appear in directory listings. The returned
-    `Registration` removes it; unloading the owning mod does so automatically."""
-    source = Path(file)
-    if not source.is_file():
-        raise FileNotFoundError(f"{source} does not exist")
-
-    def remove() -> None:
-        _replacements[:] = [item for item in _replacements if item[2] is not registration]
-        invalidate_cache()
-
-    registration = Registration(remove)
-    _replacements.append((resource, source, registration))
-    invalidate_cache()
+    size. First-registered wins, and beats every layer (loose directories
+    and paks). The replacement is read by path, but only layer files appear
+    in directory listings. The returned `Registration` removes it;
+    unloading the owning mod does so automatically."""
+    remove = None
+    registration = Registration(lambda: remove())
+    remove = fs.replace(resource, Path(file), owner=registration.owner)
     return registration
 
 
 def transform(pattern: str, fn: Callable[[str, bytes], bytes], *, priority: int = 0) -> Registration:
     """Rewrite resources as the game reads them: for every resource whose
     path matches the `fnmatch` glob `pattern` (`*` also matches `/`), `fn(path,
-    data)` receives the bytes - the game's original, or a loose overlay file
-    that replaced it - and returns the bytes the game should see instead.
+    data)` receives the bytes - the game's original, or a loose or pak layer
+    file that replaced it - and returns the bytes the game should see instead.
 
         heaps.transform("lang/*.po", lambda path, data: data + b"\\nmsgid ...")
 
@@ -152,41 +181,10 @@ def transform(pattern: str, fn: Callable[[str, bytes], bytes], *, priority: int 
     bytes.
 
     `heaps.cdb` is built on this."""
-    global _transform_sequence, _transform_list
-    _transform_sequence += 1
-    entry_id = _transform_sequence
-
-    def remove() -> None:
-        global _transform_list
-        _transform_list = [item for item in _transform_list if item[1] != entry_id]
-        invalidate_cache()
-
-    registration = Registration(remove)
-    index = next((i for i, item in enumerate(_transform_list) if item[0] < priority), len(_transform_list))
-    _transform_list = [*_transform_list[:index], (priority, entry_id, pattern, fn, registration),
-                       *_transform_list[index:]]
-    invalidate_cache()
+    remove = None
+    registration = Registration(lambda: remove())
+    remove = fs.add_transform(pattern, fn, priority=priority, owner=registration.owner)
     return registration
-
-
-def _transforms_for(path: str) -> list[tuple[Callable[[str, bytes], bytes], Registration]]:
-    return [(item[3], item[4]) for item in _transform_list if fnmatch.fnmatchcase(path, item[2])]
-
-
-def _apply_transforms(path: str, data: bytes) -> bytes:
-    for fn, registration in _transforms_for(path):
-        with _activate(registration.owner):
-            try:
-                result = fn(path, data)
-            except Exception:
-                owner = registration.owner.id if registration.owner is not None else "<unowned>"
-                _log.exception("Resource transform from mod %s failed on %s; skipped", owner, path)
-                continue
-        if not isinstance(result, (bytes, bytearray, memoryview)):
-            _log.error("Resource transform for %s returned %s, not bytes; skipped", path, type(result).__name__)
-            continue
-        data = bytes(result)
-    return data
 
 
 def _field_index(type_index: int, name: str) -> int | None:
@@ -323,7 +321,7 @@ def _read_bytes(haxe_bytes) -> bytes:
 
 
 _FORWARD = object()  # content mode: serve the wrapped entry untouched
-_DISK = object()     # content mode: read ranges straight from the loose file
+_DISK = layers.DISK  # content mode: read ranges straight from the loose file
 
 
 def _write_into(out, offset: int, chunk: bytes) -> None:
@@ -400,7 +398,7 @@ def _make_iterator(iterator_type: int, items: list) -> hlmod.HlPtr:
 
 def _sign_of(head: bytes) -> int:
     """`FileEntry.getSign`: the first four bytes as a little-endian Int32."""
-    return int.from_bytes(head[:4].ljust(4, b"\0"), "little", signed=True)
+    return int.from_bytes(bytes(head[:4]).ljust(4, b"\0"), "little", signed=True)
 
 
 def _literal_prefix(pattern: str) -> str:
@@ -415,8 +413,8 @@ def _may_hold_matches(directory: str) -> bool:
     `directory` (`*` matches `/` too, so only the literal prefix of the glob
     can rule a directory out)."""
     prefix = f"{directory}/" if directory else ""
-    for item in _transform_list:
-        literal = _literal_prefix(item[2])
+    for pattern in fs.transform_patterns():
+        literal = _literal_prefix(pattern)
         if literal.startswith(prefix) or prefix.startswith(literal):
             return True
     return False
@@ -431,51 +429,37 @@ def _declared_size(entry) -> int | None:
         return None
 
 
-def _skip_transforms(path: str, size: int) -> None:
-    if path not in _skip_logged:
-        _skip_logged.add(path)
-        _log.warning("Not applying resource transforms to %s: %d bytes is over the %d byte limit "
-                     "(raise it with heaps.configure(max_transform_size=...)); the game gets the "
-                     "unmodified resource", path, size, _max_transform_size)
-
-
 def _produce(entry):
     """The content of an overlay file entry: its (overridden and
     transformed) bytes, `_FORWARD` when the original entry should answer
-    untouched, or `_DISK` for a loose file too big to cache, read in ranges.
-    Bytes land in the shared bounded cache, once per file version."""
-    path, loose = entry._path, entry._loose
-    transforms = _transforms_for(path)
-    token = None
-    if loose is not None:
-        info = loose.stat()
-        size, token = info.st_size, (str(loose), info.st_mtime_ns, info.st_size)
-    entry._key = key = (path, token)
-    hit = _cache.get(key)
+    untouched, `_DISK` for a loose file too big to cache (read in ranges) or
+    `layers.VIEW` for a pak entry served straight from its memory map. Bytes
+    land in the shared bounded cache, once per file version."""
+    path, source = entry._path, entry._source
+    if source is not None:
+        entry._key = (path, source.token)
+        try:
+            return fs.produce(source)
+        except layers.LayerClosedError as error:
+            raise FileNotFoundError(str(error)) from error
+    entry._key = key = (path, None)
+    hit = fs.cache.get(key)
     if hit is not None:
         return hit
-    if loose is not None:
-        if transforms and size > _max_transform_size:
-            _skip_transforms(path, size)
-            transforms = []
-        if not transforms and size > _cache.limit:
-            return _DISK
-        data = loose.read_bytes()
-    else:
-        wrapped = entry._wrapped
-        if not transforms:
-            return _FORWARD
-        declared = _declared_size(wrapped)
-        if declared is not None and declared > _max_transform_size:
-            _skip_transforms(path, declared)
-            return _FORWARD
-        data = _read_bytes(_call_method(wrapped, "getBytes"))
-        if len(data) > _max_transform_size:
-            _skip_transforms(path, len(data))
-            return _FORWARD
-    if transforms:
-        data = _apply_transforms(path, data)
-    _cache.put(key, data)
+    wrapped = entry._wrapped
+    transforms = fs.transforms_for(path)
+    if not transforms:
+        return _FORWARD
+    declared = _declared_size(wrapped)
+    if declared is not None and declared > fs.max_transform_size:
+        fs.skip_transforms(path, declared)
+        return _FORWARD
+    data = _read_bytes(_call_method(wrapped, "getBytes"))
+    if len(data) > fs.max_transform_size:
+        fs.skip_transforms(path, len(data))
+        return _FORWARD
+    data = fs.apply_transforms(path, data)
+    fs.cache.put(key, data)
     return data
 
 
@@ -532,13 +516,13 @@ def _build_overlay_classes(fs_type_index: int, entry_type_index: int) -> None:
     name_field = _field_index(entry_type_index, "name")
     iterator_type = entry_methods["iterator"]["return_type"]["type_index"] if "iterator" in entry_methods else None
 
-    def entry_init(self, path: str, kind: str, loose: Path | None = None, wrapped=None):
+    def entry_init(self, path: str, kind: str, source=None, wrapped=None):
         entry_base.__init__(self)
         if name_field is not None:
             hlmod.set_obj_field(self._hlmod_ptr, name_field, path.rpartition("/")[2])
         self._path = path
         self._kind = kind
-        self._loose = loose
+        self._source = source
         self._wrapped = wrapped
         self._position = 0
         self._mode = None
@@ -546,17 +530,20 @@ def _build_overlay_classes(fs_type_index: int, entry_type_index: int) -> None:
         self._generation = -1
 
     def content(self):
-        """The resource's bytes, `_FORWARD` or `_DISK` (see `_produce`)."""
-        if self._generation == _generation:
-            if self._mode is not None:
-                return self._mode
-            data = _cache.get(self._key)
+        """The resource's bytes, `_FORWARD`, `_DISK` or a pak view (see `_produce`)."""
+        if self._generation == fs.generation:
+            mode = self._mode
+            if mode is layers.VIEW:
+                return self._source.view()
+            if mode is not None:
+                return mode
+            data = fs.cache.get(self._key)
             if data is not None:
                 return data
-        self._generation = _generation
+        self._generation = fs.generation
         data = _produce(self)
-        self._mode = data if data is _FORWARD or data is _DISK else None
-        return data
+        self._mode = data if data is _FORWARD or data is _DISK or data is layers.VIEW else None
+        return self._source.view() if data is layers.VIEW else data
 
     def directory_passthrough(name):
         def call(self, *args):
@@ -581,9 +568,7 @@ def _build_overlay_classes(fs_type_index: int, entry_type_index: int) -> None:
     def span(self, position: int, length: int) -> bytes:
         data = content(self)
         if data is _DISK:
-            with self._loose.open("rb") as handle:
-                handle.seek(position)
-                return handle.read(length)
+            return self._source.read_range(position, length)
         return data[position:position + length]
 
     @file_method("getBytes")
@@ -592,7 +577,7 @@ def _build_overlay_classes(fs_type_index: int, entry_type_index: int) -> None:
         if data is _FORWARD:
             return _call_method(self._wrapped, "getBytes")
         if data is _DISK:
-            data = self._loose.read_bytes()
+            data = self._source.view()
         return _make_bytes(data)
 
     @file_method("getSign")
@@ -657,33 +642,28 @@ def _build_overlay_classes(fs_type_index: int, entry_type_index: int) -> None:
         data = content(self)
         if data is _FORWARD:
             return _call_method(self._wrapped, "get_size")
-        return self._loose.stat().st_size if data is _DISK else len(data)
+        return self._source.size if data is _DISK else len(data)
 
     def entry_get_is_directory(self):
         return self._kind == "dir"
 
     def list_directory(entry) -> list:
         """A directory's children as the game should see them: the original
-        filesystem's (rewritten where the overlay touches them) plus
-        loose-only files and directories, each name once."""
-        fs = _overlay_fs
+        filesystem's (rewritten where the overlay touches them) plus the
+        layers' own files and directories, each name once."""
+        overlay = _overlay_fs
         seen: set[str] = set()
         children = []
         if entry._wrapped is not None:
             for child in _iterator_children(_call_method(entry._wrapped, "iterator")):
                 child_path = _call_method(child, "get_path")
                 seen.add(child_path)
-                children.append(fs._wrap(child_path, child))
-        for directory in fs._plan(entry._path)[1]:
-            try:
-                names = sorted(os.listdir(directory))
-            except OSError:
-                continue
-            for name in names:
-                child_path = f"{entry._path}/{name}" if entry._path else name
-                if child_path not in seen:
-                    seen.add(child_path)
-                    children.append(fs._entry(child_path, None, fs._plan(child_path)))
+                children.append(overlay._wrap(child_path, child))
+        for name in fs.layer_children(entry._path):
+            child_path = f"{entry._path}/{name}" if entry._path else name
+            if child_path not in seen:
+                seen.add(child_path)
+                children.append(overlay._entry(child_path, None, overlay._plan(child_path)))
         return children
 
     def entry_iterator(self):
@@ -711,23 +691,11 @@ def _build_overlay_classes(fs_type_index: int, entry_type_index: int) -> None:
             self._base_fs = base_fs
 
         def _plan(self, path):
-            """(winning loose file or None, loose directories at `path`,
-            transforms matching `path`)."""
+            """(winning layer file or None, layers holding a directory at
+            `path`, transforms matching `path`)."""
             try:
-                found = next((source for resource, source, _ in _replacements if resource == path), None)
-                directories = []
-                for directory in (_overlay_dirs if found is None else ()):
-                    candidate = directory / path if path else directory
-                    try:
-                        mode = os.stat(candidate).st_mode
-                    except OSError:
-                        continue
-                    if stat.S_ISREG(mode):
-                        found = candidate
-                        break
-                    if stat.S_ISDIR(mode):
-                        directories.append(candidate)
-                return found, directories, _transforms_for(path)
+                resolution = fs.resolve(path)
+                return resolution.source, resolution.directories, fs.transforms_for(path)
             except Exception:
                 _log.exception("Resource overlay lookup failed for %s; serving the game's own file", path)
                 return None, [], []
@@ -738,7 +706,7 @@ def _build_overlay_classes(fs_type_index: int, entry_type_index: int) -> None:
             nothing the overlay does touches it."""
             loose, directories, transforms = plan
             if loose is not None:
-                return OverlayFileEntry(path, "file", loose=loose)
+                return OverlayFileEntry(path, "file", source=loose)
             if base is None:
                 return OverlayFileEntry(path, "dir")
             is_directory = None
@@ -793,6 +761,30 @@ def _build_overlay_classes(fs_type_index: int, entry_type_index: int) -> None:
     _OverlayFileSystem = OverlayFileSystem
 
 
+class _GameBase:
+    """The game's original `hxd.fs.FileSystem` as the base of `heaps.fs`."""
+
+    def __init__(self, base_fs) -> None:
+        self._fs = base_fs
+
+    def exists(self, path: str) -> bool:
+        return bool(_call_method(self._fs, "exists", path))
+
+    def is_dir(self, path: str) -> bool:
+        return self.exists(path) and bool(_call_method(_call_method(self._fs, "get", path), "get_isDirectory"))
+
+    def read(self, path: str) -> bytes:
+        return _read_bytes(_call_method(_call_method(self._fs, "get", path), "getBytes"))
+
+    def listdir(self, path: str) -> list[tuple[str, bool]]:
+        entry = _call_method(self._fs, "get", path) if path else _call_method(self._fs, "getRoot")
+        children = []
+        for child in _iterator_children(_call_method(entry, "iterator")):
+            child_path = _call_method(child, "get_path")
+            children.append((child_path.rpartition("/")[2], bool(_call_method(child, "get_isDirectory"))))
+        return children
+
+
 def _install(loader) -> None:
     """Put the overlay in front of `loader.fs`. Runs from inside the first
     call into `hxd.res.Loader`, never at the moment the game assigns its
@@ -831,6 +823,7 @@ def _install_overlay(loader) -> None:
     if base_fs is None:
         raise RuntimeError("hxd.res.Loader.fs is null")
     global _overlay_fs
+    fs.base = _GameBase(base_fs)
     _overlay_fs = _OverlayFileSystem(base_fs)
     hlmod.set_obj_field(loader_ptr, fs_field, _overlay_fs)
 
