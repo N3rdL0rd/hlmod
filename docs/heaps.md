@@ -139,35 +139,149 @@ def rebalance(db: cdb.CastleDB) -> None:       # full access
         line["strikeChain"][0]["coolDown"] *= 0.5
 ```
 
-Patches run in priority then registration order on top of any loose `data.cdb`
+Patches run in **priority** then registration order (a *higher* `priority` runs
+*earlier*, so among patches that write the same value the one that runs last -
+lowest priority, then latest registered - wins) on top of any loose `data.cdb`
 overlay, and are owned by their mod. A patch that raises is rolled back and
 skipped, so one broken mod cannot corrupt the data the others see. Patches only
-affect reads *after* they are registered - register in `initialize()`.
+affect reads *after* they are registered - register in `initialize()`. The
+helpers `set`, `unset`, `append`, `insert`, `remove_at`, `merge_list`, `edit`,
+`remove` and `apply_file` take `priority=`; use `register` for the rest.
 
 A line's key is its CastleDB unique-id column, falling back to a column named
 `id`/`item`/`name`. Separators (the group headings CastleDB draws) shift
 correctly on insert and remove.
 
+### Patch documents
+
 A *patch document* is a JSON-able dict, so you can hand-write it, ship it as a
-file, or generate it:
+file, or generate it. Per sheet, applied in the order `remove`, `modify`, `edit`, `add`:
 
 ```json
 {"item": {"add": [{"id": "MyPotion", "name": "My Potion"}],
-          "modify": {"HealthFlask": {"name": "Bigger Flask"}},
-          "remove": ["Junk"]}}
+          "modify": {"HealthFlask": {"name": "Bigger Flask", "gameplayDesc": {"$remove": true}}},
+          "edit": {"MyPotion": [{"op": "merge", "path": "legendAffixes", "key": "affix", "value": [{"affix": "Fire"}]}]},
+          "remove": ["Junk"]},
+ "weapon": {"edit": {"Rapier": [
+     {"op": "set",    "path": "strikeChain[1].power[0]", "value": 40},
+     {"op": "unset",  "path": "strikeChain[0].fxId"},
+     {"op": "append", "path": "strikeChain", "value": {"power": [30], "props": {}}},
+     {"op": "insert", "path": "strikeChain", "at": 1, "value": {"power": [12], "props": {}}},
+     {"op": "remove", "path": "strikeChain[2]"}]}}}
 ```
 
-`Sheet.get(key, path)` / `Sheet.set(key, path, value)` and `cdb.set(sheet, key,
-path, value)` edit one value by path (`"strikeChain[2].power[0]"`: `.` for
-fields, `[n]` for list items) without re-supplying the surrounding list; errors
-name the failing segment and what exists there.
+* `modify` replaces the listed fields whole. The reserved value
+  `{"$remove": true}` **removes** the field instead, so the game's default
+  applies (an object with exactly that one key can therefore not be stored as a
+  value through `modify`; use a `set` edit for that).
+* `edit` changes part of a line in place, so two patches touching different
+  strikes compose. Operations run in order and the line is restored if one fails.
+  Paths are the `Sheet.get/set` paths (below); `at` for `insert` is `0..len`
+  (negative counts from the end, like `list.insert`); `remove` takes a path
+  ending in `[n]` or `[field=value]`; `unset` takes a path ending in a field.
+* The whole document is **all or nothing**: any error (unknown sheet, line, path,
+  operation, or a value a column cannot hold) restores every sheet it touched
+  and raises `CdbError` naming the culprit.
+* `CastleDB.diff(modified)` (and `tools/res.py cdb diff`) emits exactly this:
+  scalar changes in `modify`, removed fields as `{"$remove": true}`, and changes
+  inside nested objects and lists of objects (`strikeChain`, `props`...) as `edit`
+  operations - lists are aligned by content so an inserted strike is one
+  `insert`, not a rewrite of every later strike. `A.apply(A.diff(B))` equals `B`
+  (tested on synthetic data and on the real `data.cdb`). Column-structure
+  changes are not representable and are ignored.
 
-`CastleDB.validate()` returns human-readable `Problem`s (unknown columns,
-missing/duplicate ids, dangling `6:sheet` references, wrong value types).
-After the patches run, the runtime logs the problems they *introduced* (not the
-ones the original data already had) as warnings naming the mod that last
-touched the line, and warns when two mods change the same line. Neither blocks
-the game. See [dcmod: game data](./dcmod-data.md) for the details.
+### Paths and list operations
+
+`Sheet.get(key, path)` / `Sheet.set(key, path, value)` and `cdb.set(sheet, key,
+path, value)` edit one value by path without re-supplying the surrounding list;
+errors name the failing segment and what exists there.
+
+| Path | Meaning |
+|---|---|
+| `strikeChain[2].power[0]` | `.` for fields, `[n]` for list items (negative counts from the end) |
+| `perks[id=Heavy].level` | the list item whose `id` field equals `Heavy` (error if none or several) |
+
+| Python (`Sheet` method / `cdb` patch helper) | Effect |
+|---|---|
+| `remove_field(key, path)` / `cdb.unset(...)` | delete a field (`missing_ok=True` to tolerate absence); a line's own key cannot be removed |
+| `append(key, path, value)` / `cdb.append(...)` | add at the end of a nested list (an absent list column is created) |
+| `insert(key, path, index, value)` / `cdb.insert(...)` | insert before position `index` |
+| `remove_at(key, path)` / `cdb.remove_at(...)` | remove the item the path ends in (`[n]` or `[field=value]`) |
+| `merge_list(key, path, items, key=None)` / `cdb.merge_list(...)` | keyed merge: update items with a matching key, append the others |
+| `edit(key, operations)` / `cdb.edit(...)` | several of the above as one all-or-nothing step |
+
+`modify` still replaces a field whole (including a whole `strikeChain`); use the
+operations above to change part of one.
+
+**Keyed merge.** `merge_list` identifies items by a key field: the explicit
+`key=`, else the nested sub-sheet's (`weapon@strikeChain`, `item@perks`...)
+unique-id column (CastleDB type `0`), else its display column, else a column
+named `id`/`item`/`name`/`room`/`animId`; `Sheet.list_key(key, path)` tells you
+which. Most Dead Cells sub-sheets declare none (only `level@parallax` has an id
+column), so pass `key=` there (`key="affix"` for `item@legendAffixes`) or address
+items by index. A matching item is updated field by field (nested objects merge
+recursively, lists and scalars are replaced, `{"$remove": true}` removes a
+field); a new key is appended; untouched items and the order of existing ones
+stay put. Items without the key field raise before anything changes.
+
+### Merging several mods
+
+Every patch sees the data the previous ones left (priority, then registration
+order; see above). Overlap is tracked **per path**, not per line: patches that
+write *different* paths of a line - strike 0's `power` and strike 2's `coolDown`,
+an `append` and an edit, two keyed merges of different keys - merge silently.
+When two different mods write the *same* path, or one writes a container the other
+wrote inside (`strikeChain[0]` vs `strikeChain[0].power[0]`), the log gets one
+warning naming both mods, the line and the path, and the later patch wins.
+Structural changes shift indexes: a mod that inserts or removes in front of an
+edited strike overlaps those later indexes and warns (use `[field=value]`
+addressing or `merge_list` where the list has a key to avoid that). A mod that
+deletes or re-adds a whole line is not reported against earlier edits to it.
+
+### Types and custom types
+
+`CastleDB.validate()` returns human-readable `Problem`s: unknown columns,
+missing/duplicate ids, dangling `6:sheet` references and wrong value types for
+every CastleDB column type: `0` id, `1` string, `2` bool, `3` int, `4` float,
+`5:a,b,c` enum (stored as an index), `6:sheet` ref, `7` image, `8` list, `9:Name`
+custom, `10:a,b,c` flags (a bit mask; bits beyond the declared flags are
+flagged), `11` color, `12` layer, `13` file, `14` tile position (`{file, size, x,
+y[, width, height]}`), `15` tile layer, `16` dynamic, `17` properties object, `18`
+`{x, y}` vector. A column type code it does not know is passed through unchecked
+with a one-time INFO note in the log.
+
+Custom types come from the document's `customTypes`: each has constructors with
+typed (optionally optional) arguments, and a value is the constructor name (a
+string, for a constructor without arguments) or `["Name", arg1, arg2...]`;
+trailing optional arguments may be left out and a legacy constructor index in
+place of the name is accepted. `validate()` reports an unknown constructor
+(with *did you mean*), a wrong argument count, a missing required argument and
+an argument of the wrong type, each at `column[argument number]`. A column whose
+custom type is not declared is passed through with a one-time note.
+
+`Sheet.set`, `Sheet.modify` and `CastleDB.coerce(type_str, value)` convert
+Python-friendly values to what the file stores and raise `CdbError` with the
+precise reason for an invalid one (nothing is changed):
+
+```python
+item.set("Sword", "cmd", ("Move", 3, 4, "Run"))   # -> ["Move", 3, 4, 1]; enum argument by name
+item.set("Sword", "kind", "Ranged")                # enum by constructor name -> index
+item.set("Sword", "flags", ["Fire", "Poison"])    # flags by name -> bit mask
+item.get("Sword", "cmd", decode=True)             # ("Move", 3, 4, "Run"); also enum -> name, flags -> list
+```
+
+The real Dead Cells `data.cdb` (Steam build) has 162 sheets and **no
+`customTypes`** at all; its 1235 columns use `4` float (436), `2` bool (139),
+`3` int (111), `1` string (88), `11` color (76), `6` ref (80), `17` properties (60),
+`8` list (52), `16` dynamic (39), `0` id (35), `5` enum (33), `14` tile position
+(23, values `{file, size, x, y}`), `13` file (25), `18` vector (24, `{x, y}`), `10`
+flags (14); types 7, 9, 12 and 15 are not used. The custom-type logic is
+therefore covered by synthetic tests only.
+
+`validate()` also feeds the runtime: after the patches run, the log gets the
+problems they *introduced* (not the ones the original data already had) as
+warnings naming the mod that last touched the line. Neither that nor the overlap
+warnings block the game. See [dcmod: game data](./dcmod-data.md) for the details.
 
 The model also works offline (`CastleDB.load`, `.save`, `.diff`, `.apply`).
 That enables the CastleDB-editor workflow: edit a copy of the game's file in

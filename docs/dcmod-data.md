@@ -39,6 +39,7 @@ re-supplying the rest of it. The path syntax is deliberately tiny:
 | `area.width` | field of an object |
 | `strikeChain[2]` | list item (negative counts from the end: `[-1]`) |
 | `strikeChain[2].power[0]` | any combination |
+| `perks[id=Heavy].level` | the list item whose `id` field equals `Heavy` |
 
 The last segment may name a column the line has no value for yet
 (`strikeChain[0].coolDown`); a column the sheet does not have is an error. A bad
@@ -49,7 +50,34 @@ weapon 'Sword', path 'strikeChain[5].power': index [5] is out of range (2 items;
 weapon 'Sword', path 'strikeChain[0].powr': no column 'powr'; columns: power, props, coolDown, ...
 ```
 
-`Sheet.get(key, path, default)` returns `default` instead of raising.
+`Sheet.get(key, path, default)` returns `default` instead of raising;
+`decode=True` shows enum values by name and flags as a list of names.
+
+### Removing fields and editing nested lists
+
+`data.set` replaces one value; `data.modify` replaces a whole field (a whole
+`strikeChain` too, so two mods editing different strikes would erase each other).
+For anything finer there are precise operations, which only touch what they name:
+
+```python
+data.unset("weapon", "Rapier", "strikeChain[1].fxId")            # drop a field: the game default applies
+data.append("weapon", "Rapier", "strikeChain", {"power": [30], "props": {}, "coolDown": 0.4})
+data.insert("weapon", "Rapier", "strikeChain", 1, {...})         # before position 1
+data.remove_at("weapon", "Rapier", "strikeChain[2]")
+data.merge_list("item", "Rapier", "legendAffixes", [{"affix": "Fire"}], key_field="affix")  # keyed
+data.edit("weapon", "Rapier", [{"op": "set", "path": "strikeChain[0].coolDown", "value": 0.2},
+                               {"op": "unset", "path": "strikeChain[0].fxId"}])   # several, all or nothing
+```
+
+`data.modify(..., field={"$remove": True})` also removes a field. The same
+operations exist as methods on `Sheet` for `@data.patch()` functions
+(`remove_field`, `append`, `insert`, `remove_at`, `merge_list`, `edit`) and as the
+`"edit"` section and `{"$remove": true}` marker of JSON patch documents
+(`data.apply_file`, `tools/res.py cdb diff/apply`); see the
+[`heaps.cdb` reference](./heaps.md#castledb-heapscdb) for the format and for how
+`merge_list` picks its key (the sub-sheet's id column, or `key_field=`).
+Almost no Dead Cells sub-sheet has an id column, so index paths are the usual
+choice for `strikeChain`.
 
 ### Validation
 
@@ -58,8 +86,12 @@ data; `str(problem)` is readable). It finds columns a line has but its sheet
 does not, missing or duplicate unique ids, references (`"6:sheet"` columns, also
 to `sheet@sub` sub-sheets) to lines that do not exist, with *did you mean*
 suggestions, and values of the wrong type (a string in an integer column, an
-enum index out of range, a list where an object belongs...). Nested lists and
-property objects are checked through their `sheet@column` sub-sheets.
+enum index out of range, a list where an object belongs, a flags value with bits
+the column does not declare, a tile position missing its `file`...). Nested lists and
+property objects are checked through their `sheet@column` sub-sheets. Custom types
+(`customTypes`: constructors with typed arguments) are checked too, and `Sheet.set`
+accepts `("Case", arg...)` tuples, enum constructor names and flag-name lists for such
+columns; the Steam build declares no custom types, see the reference above.
 
 ```python
 from heaps.cdb import CastleDB
@@ -72,20 +104,27 @@ validates the result and logs **every problem your mods introduced** as a warnin
 naming the mod that last changed the line (and, for a reference to a deleted line,
 the mod that deleted it). Problems already present in the game's unpatched data
 are not repeated. Warnings never block loading: the game still gets the patched
-data. On the Steam build the unpatched `data.cdb` has 114 problems of its own
-(leftover columns in `room`, `item`, `skin`... and one dangling affix reference);
+data. On the Steam build the unpatched `data.cdb` has 116 problems of its own
+(114 leftover columns in `room`, `item`, `skin`... and one dangling affix reference
+among them, plus two `room` flag values with a bit no flag declares);
 they are not reported at runtime.
 
-### Overlap warnings
+### Overlap warnings and merge order
 
-When two *different* mods change the same line of the same sheet, the log says so:
+Patches apply in priority order (a *higher* `priority` runs first, so for the
+same value the lowest priority, then the latest registered, wins), each seeing the
+previous one's result. When two *different* mods write the same **path** of a line
+(or one writes a container the other wrote inside), the log says so and names the path:
 
 ```
-CastleDB data.cdb: mods mod_a and mod_b both change item line 'Sword'; the later patch (mod_b) applies on top of the earlier one
+CastleDB data.cdb: mods mod_a and mod_b both change weapon line 'Rapier' at strikeChain[1].coolDown; the later patch (mod_b) applies on top of the earlier one
 ```
 
-Both patches still apply, in priority then registration order. Adding a clone of
-a line does not count as changing the source.
+Mods that write *different* paths of the same line - strike 0's `power` and strike 2's
+`coolDown`, an `append` and an edit, merges of different keys - merge silently.
+Inserting or removing in front of an index another mod edited shifts that index, which
+counts as an overlap. Both patches still apply either way. Adding a clone of a line
+does not count as changing the source.
 
 ### `clone_weapon`
 
