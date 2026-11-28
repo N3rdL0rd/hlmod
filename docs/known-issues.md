@@ -40,3 +40,88 @@ Python-to-Haxe calls (`hlmod.call`, closures, methods, constructors) and Python 
 ## Stack-backed references only live for the hooked call
 
 A hook receives a `hl.Ref<T>` parameter as an `HlRef` over the caller's stack slot (see [By-reference parameters](./mods-hooks-events.md#by-reference-parameters)). It is invalidated when the call ends and cannot be kept: store `.value`, not the reference. A replaced plain value passed to `call_next` is a temporary, so the original's writes to it do not reach the caller. Python subclass overrides of Haxe methods, `hlmod.call` results and field reads still cannot return a stack-backed reference (only heap `HlRef`s can escape).
+
+## Uncaught Python errors inside the game
+
+A Python callback that raises, with nothing in Python to catch it, is turned
+into a HashLink exception (`Python callback: Traceback ...`) thrown into the
+game. That covers a hook with `safe=False` (or a mod under `HLMOD_STRICT_HOOKS`),
+a Python subclass override, a `make_callback` closure or Python callable that
+Haxe calls, and any other Python code Haxe invokes directly. (`safe` hooks,
+scheduler ticks and `Event.emit` subscribers catch and log their own errors
+first; none of this applies to them.)
+If Haxe code does not catch the exception it reaches the game's top-level
+handler. Heaps installs one in `hxd.System.runMainLoop` through
+`hl.Api.setErrorHandler`: the VM runs it *at the throw point*, then unwinds to
+the loop's own `catch`, which reports again. Dead Cells' handler
+(`tool.ErrorHandler.reportError`) assembles an error report, queries GL state
+and posts it over HTTP; on Linux that was seen to hang and once to crash, leaving
+a frozen window and no log.
+
+What hlmod does about it, in order:
+
+1. **It logs first.** Before the exception is thrown (so before any game handler
+   runs), the complete Python traceback and the HL stack at the failing call are
+   written to stderr, framed by `UNCAUGHT PYTHON ERROR` lines. An error that
+   Python itself receives (Python called Haxe, which called back into failing
+   Python) is not logged here: it returns to Python as a `RuntimeError` whose
+   message carries the traceback, and is logged if it escapes further.
+2. **It applies `on_uncaught_error`**, once the exception has no Haxe `catch`
+   left and is about to reach the game's handler (or, on a thread with no
+   handler, the thread's top):
+
+   | mode | what happens |
+   |---|---|
+   | `propagate` (default) | the game's handler runs. Today's behaviour, plus the logging above and the watchdog below. |
+   | `exit` | write `hlmod_crash_<timestamp>.txt` and `_exit(70)` immediately: the handler and the rest of the program never run. Nothing is flushed on the way out: mod `shutdown()` callbacks do not run and unsaved `hlmod.toml` changes are lost. |
+   | `continue` | swallow the error at the bridge and return a default, so the game carries on. |
+
+   An error that Haxe code catches itself is the game's business and is never
+   turned into an exit; it is still logged (as "may still be caught"), except under
+   `continue`, which swallows at the bridge whether or not Haxe code would have caught it.
+3. **The watchdog.** Under `propagate`, once an error has reached the game's
+   handler a background OS thread (no GIL, no GC, no HL) waits for the game to
+   make progress: the thread installing an error handler again (Heaps does this
+   every frame, so a handler that returns and a loop that resumes disarm it) or
+   exiting. If neither happens within `uncaught_watchdog` seconds (default 10), it writes the crash report and
+   `_exit(70)`. It is armed only by such an error, so a game that is merely slow
+   or idle is never touched. Raise the timeout if your handler legitimately does
+   slow work (Dead Cells' report is an HTTP upload); `0` disables the watchdog.
+
+### Why `propagate` is the default
+
+Haxe games treat an uncaught exception as recoverable: Heaps' loop reports it and
+carries on with the next frame, and on Windows Dead Cells' handler does work. Killing the
+game for every mod bug would be stricter than the game itself, and would lose
+players' unsaved progress over a harmless callback failure. The actual harm is
+the silent freeze, which logging plus the watchdog remove: the worst case is a
+10-second pause followed by a crash report, instead of a hang. Choose `exit` for
+CI and mod development (a failing test must fail, loudly and fast), or when you
+would rather lose the session than continue in a possibly inconsistent state.
+Choose `continue` only knowingly.
+
+### Where `continue` is safe, and where it is not
+
+`continue` skips the throw, so the failed call must still return something:
+
+- A **hook** that failed before reaching the original lets the original run, as
+  `safe=True` does. A hook that had already called the original (or `call_next`
+  into it) cannot be retried: the call returns a default instead.
+- A **callback or override** returns the default for its HL return type: nothing
+  for `Void`, `0` / `0.0` / `false` for numbers and booleans, `null` for objects,
+  strings and closures. That is safe when the caller treats the result as optional
+  or best-effort (UI callbacks, listeners, comparators on empty data). It is **not**
+  safe where the caller relies on a real value or on the callback's side effects
+  having happened: a `null` from a callback the game assumes returns an object turns
+  the error into a Haxe `Null access` later, far from the cause, and a skipped
+  override leaves the object half updated. Errors that were *the game's own*
+  exceptions passing back through `call_original` are swallowed as well.
+- Constructors, and any error raised while a Python-to-Haxe call is in progress,
+  are not affected: those reach Python as a normal exception.
+
+The crash report (`hlmod_crash_<YYYYmmdd_HHMMSS>.txt`, in `crash_dir`, by default
+the working directory) holds the reason, the hlmod version, the bytecode SHA-256,
+the time and thread, the policy, the loaded mods, the Python traceback and the HL
+stack. See [Global configuration](./configuration.md#the-hlmod-table) for the settings.
+Windows and macOS builds share the code but the watchdog and `exit` paths have
+only been exercised on Linux.

@@ -8,6 +8,8 @@ import sys
 from types import ModuleType
 from typing import Callable, Iterator
 
+from ._uncaught import refresh_context
+
 
 class ModError(RuntimeError):
     def __init__(self, mod_id: str, operation: str, message: str):
@@ -148,6 +150,7 @@ def load_mod(mod_id: str, module_name: str, dependencies=()) -> Mod:
         raise
     _finished = False
     _shutdown_complete = False
+    refresh_context(_mods.values())
     return mod
 
 
@@ -192,6 +195,7 @@ def _unload(mod: Mod) -> list[BaseException]:
         _mods.pop(mod.id, None)
         _remove_namespace(mod.module_name)
         mod.state = "unloaded"
+        refresh_context(_mods.values())
     return errors
 
 

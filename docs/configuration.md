@@ -160,6 +160,29 @@ a writer built to serve exactly one reader (`tomllib`, loading exactly
 what `dumps` wrote), and it doesn't try to be anything more general than
 that.
 
+## The `[hlmod]` table
+
+The framework itself reads a few settings from a table named `hlmod`. Each has
+an environment variable that wins over the file, and an invalid value is logged and
+ignored (the next source, then the default, applies) rather than stopping the game.
+
+```toml
+[hlmod]
+on_uncaught_error = "propagate"   # or "exit", "continue"
+uncaught_watchdog = 10            # seconds; 0 turns the watchdog off
+crash_dir = "."                   # where hlmod_crash_<timestamp>.txt goes
+```
+
+| key | environment | default | meaning |
+|---|---|---|---|
+| `on_uncaught_error` | `HLMOD_ON_UNCAUGHT` | `propagate` | What happens to a Python error nothing catches. |
+| `uncaught_watchdog` | `HLMOD_UNCAUGHT_WATCHDOG` | `10` | Seconds the game's error handler may take before the process is terminated (`propagate` only; `0` = off). |
+| `crash_dir` | `HLMOD_CRASH_DIR` | working directory | Directory for crash reports. |
+
+They are read once, before mods load. The modes, the watchdog and the reasoning
+behind the default are in [Known issues](./known-issues.md#uncaught-python-errors-inside-the-game).
+`hlmod.uncaught_policy()` returns the active `(mode, seconds, crash_dir)`.
+
 ## Gotchas
 
 - **`set_path` is a hard reset - it doesn't rename your existing file.** Calling it after any

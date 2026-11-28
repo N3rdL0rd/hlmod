@@ -37,6 +37,8 @@ Each connection gets its own persistent namespace, backed by a real `code.Intera
 - Uncaught exceptions print a traceback and land you back at the prompt - they don't drop the connection.
 - `exit()`/`quit()` are caught and politely declined; disconnecting is how you leave. Letting them propagate as `SystemExit` across the C/Python boundary is exactly the kind of thing that goes wrong in interesting ways, so the REPL backend (`modcore._repl`) swallows it explicitly.
 
+A REPL script or `scheduler.next_tick` callback never throws into the game: the REPL prints the traceback and the scheduler logs the failure and carries on. Only errors in code that Haxe itself calls (unsafe hooks, overrides, callbacks) follow the [uncaught-error policy](./known-issues.md#uncaught-python-errors-inside-the-game).
+
 Two connections never share state. Assign `x = 1` in one terminal and open a second one, and `x` is a clean `NameError` there - each connection's namespace is its own dictionary, torn down when the connection closes.
 
 A handful of shorthand commands are checked before a line is handed to the interpreter, for the things you'd otherwise have to `import` modcore internals to see:
