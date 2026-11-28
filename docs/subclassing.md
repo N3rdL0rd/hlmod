@@ -191,6 +191,58 @@ many instances you choose to assign it to, and only for members Haxe actually
 declared `dynamic`. An ordinary virtual method has no field to swap - overriding
 one of those needs a real subclass and the vtable-patching machinery above.
 
+## Callbacks for `Dynamic` parameters
+
+Many game APIs take a callback typed `Dynamic` (`h2d.Console.addCommand`'s
+`callb`, option-widget callbacks, `haxe.Timer.delay`, event listeners). Haxe
+passes any closure there and the callee decides how to call it later: directly
+(`f(1, 2)`, which HashLink compiles to a dynamic call with every argument boxed),
+through `Reflect.callMethod`, `Array.map`, or after casting it to a typed
+function. A hand-picked function type only works if it matches that eventual call.
+
+Pass a plain Python callable and hlmod does the right thing:
+
+```python
+hlmod.call(findex_for_add_command, (console, "hello", "say hello", args, lambda *a: print(a)))
+widget.callback = lambda value: print(value)    # a `Dynamic` field
+```
+
+The conversion builds the same kind of closure `Reflect.makeVarArgs` produces
+(a `nargs == -1` closure). Whatever the caller passes (0, 1, 3 or 20 arguments,
+ints, floats, bools, strings, objects, `null`) arrives as Python values in
+`*args` (`int`, `float`, `bool`, `str`, native proxies, `None`), and the return
+value is boxed back to `Dynamic`, so a callback may return `None`, a number,
+a string or a native object. Python's own signature decides what is acceptable:
+too few arguments raise `TypeError` in the callback (see the error policy below).
+The closure also survives being cast by Haxe to a typed function
+(`var g:Int->Int = f`), where the arguments are boxed on the way in and the
+result is converted on the way out.
+
+Explicit forms:
+
+- `hlmod.make_dynamic_callback(fn)` returns the closure as an `HlPtr`
+  (wrap it with `HlCallable`, or pass it anywhere a `Dynamic` is expected).
+- `hlmod.make_dynamic_callback(fn, arity=2)` builds a closure with exactly
+  `arity` `Dynamic` parameters instead, for callees that inspect a closure's
+  argument count (`hl.Type.getArgsCount`) or cast it to a typed function of that
+  arity: calling it with fewer arguments fails like any Haxe call (`Missing
+  arguments`); extra arguments are dropped, as Haxe does.
+- `hlmod.make_callback(fn, type_index)` stays available for an exact typed
+  signature (a particular `Int->String`, or unboxed values).
+
+The lifetime rules are those of `make_callback`: the Python callable stays
+alive for as long as HL can reach the closure, even after Python drops its
+last reference. An exception in the callback follows the uncaught-error policy
+(a catchable HL exception, `Python callback: Traceback ...`; see
+[known issues](known-issues.md#uncaught-python-errors-inside-the-game)).
+
+The converse works too. A closure Python receives as `Dynamic` is an
+`HlCallable`; calling it needs no signature, whatever its kind. Closures built
+by `Reflect.makeVarArgs` (hscript function values, scripted callbacks) report
+`nargs == -1`: `proxy(*args)` boxes each argument as `Dynamic`, calls through
+HashLink's dynamic call machinery and returns the result as a Python value.
+Typed closures keep their strict arity and per-argument conversion.
+
 ## Conversion and ownership rules
 
 Every one of the facts below exists because there are two garbage collectors
@@ -221,9 +273,12 @@ rule or raises instead of guessing - this list is that specification:
   an array with an explicit element type. Plain lists are not implicitly cast to
   HL native arrays: an `HARRAY` signature does not encode its element type.
 - Python callables become typed HL closures when the receiving signature is
-  known. Ambiguous `Dynamic` callbacks need an explicit signature through
-  `hlmod.make_callback`. Python callback exceptions become catchable HL exceptions;
-  HL exceptions in calls from Python become `RuntimeError`.
+  known (a function-typed parameter or field: no type index needed). Passed where
+  the parameter is `Dynamic` (a `dyn` parameter, field, hook return value or
+  `HlDynObject` entry) they become a variadic closure; see
+  [Callbacks for `Dynamic` parameters](#callbacks-for-dynamic-parameters).
+  Python callback exceptions become catchable HL exceptions; HL exceptions in
+  calls from Python become `RuntimeError`.
 - Raw `HlPtr(address, kind)` values are opaque and untrusted. Integer addresses
   and untrusted pointers cannot be used as typed objects, arrays, or closures.
 - `HlEnum`, `HlDynObject`, `HlRef[T]` and `HlBytes` wrap native enums, dynamic

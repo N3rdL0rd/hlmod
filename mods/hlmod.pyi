@@ -289,6 +289,21 @@ def make_callback(callback: Callable[..., Any], signature: int | HlPtr) -> HlPtr
     """Create a rooted HL closure with the supplied native function signature."""
     ...
 
+def make_dynamic_callback(callback: Callable[..., Any], arity: int | None = None) -> HlPtr:
+    """
+    Create a rooted HL closure usable where the parameter type is Dynamic.
+
+    With ``arity=None`` (the default) the closure is variadic, like Haxe's
+    ``Reflect.makeVarArgs``: the native caller may pass any number of boxed
+    arguments (direct dynamic call, ``Reflect.callMethod``, ``Array.map``,
+    a typed cast) and they arrive as Python values in ``*args``; the return
+    value is boxed as Dynamic. With an integer ``arity`` the closure has that
+    many Dynamic parameters (fewer arguments fail, extras are dropped).
+    A plain Python callable passed to any Dynamic parameter or field is
+    converted this way automatically. Exceptions follow the uncaught-error policy.
+    """
+    ...
+
 def array_new(element_type_index: int, values: Iterable[Any]) -> HlPtr:
     """Allocate a live HL array with an explicit native element type."""
     ...

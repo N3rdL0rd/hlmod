@@ -27,7 +27,7 @@ def main() -> None:
         for mode in ("debug", "release"):
             print(f"=== Native value fixture: {mode} ===", flush=True)
             subprocess.run(
-                [args.haxe, "-cp", str(fixture), "-main", "ValueFixture", "WideFixture", "-hl", str(bytecode)]
+                [args.haxe, "-cp", str(fixture), "-main", "ValueFixture", "WideFixture", "DynFixture", "-hl", str(bytecode)]
                 + (["-debug"] if mode == "debug" else []),
                 check=True, timeout=60,
             )
@@ -39,7 +39,7 @@ def main() -> None:
             print(result.stdout, end="")
             if result.returncode:
                 raise SystemExit(f"Native value fixture exited with status {result.returncode}")
-            for marker in ("PYTHON_VALUE_CHECKS_OK", "PYTHON_GC_CHECKS_OK", "PYTHON_REF_CHECKS_OK", "PYTHON_STALE_REFS_OK", "STACK_REF_CHECKS_OK", "WIDE_CALL_CHECKS_OK", "VALUE_FIXTURE_OK"):
+            for marker in ("PYTHON_VALUE_CHECKS_OK", "PYTHON_GC_CHECKS_OK", "PYTHON_REF_CHECKS_OK", "PYTHON_STALE_REFS_OK", "STACK_REF_CHECKS_OK", "WIDE_CALL_CHECKS_OK", "DYN_FIXTURE_OK", "DYN_PYTHON_CHECKS_OK", "VALUE_FIXTURE_OK"):
                 if marker not in result.stdout:
                     raise SystemExit(f"Native value fixture did not reach {marker}")
 

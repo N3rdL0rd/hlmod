@@ -4,7 +4,7 @@ import hlmod
 from hlobj import HlCallable, HlDynObject, HlEnum, HlPtr, HlRef, inspect_native
 from hlobj import HlBytes
 from modcore import hook
-from stubs import ValueChild
+from stubs import DynHolder, ValueChild
 
 reference = None
 
@@ -63,7 +63,8 @@ def python_checks(context, choice, record, child):
     record["unicode_\u2603"] = 101
     assert record["unicode_\u2603"] == 101 and "unicode_\u2603" in tuple(record)
     raises(ValueError, record.__setitem__, "bad\0name", 1)
-    raises(TypeError, record.__setitem__, "callback", lambda value: value)
+    record["callback"] = lambda value: value  # a plain callable becomes a variadic Dynamic closure
+    assert record["callback"](34) == 34
     callback = call("makeCallback")
     assert isinstance(callback, HlCallable)
     record["callback"] = callback
@@ -377,3 +378,125 @@ def call_wide(name, *args):
 @hook("$ValueFixture.wideChecks")
 def wide_checks_hook(context):
     wide_checks()
+
+
+# --- Dynamic-typed callbacks ---------------------------------------------------
+import gc
+import weakref
+
+recorded = []
+probe_ref = None
+
+
+def dyn_call(name, *args):
+    return hlmod.call(hlmod.findex_for_name("$DynFixture." + name), args)
+
+
+def record(*args):
+    recorded.append(args)
+    return len(args)
+
+
+@hook("$DynFixture.makeRecorder")
+def make_recorder(context):
+    return record  # a plain callable returned where Haxe expects Dynamic
+
+
+@hook("$DynFixture.makeFixed")
+def make_fixed(context):
+    return HlCallable(hlmod.make_dynamic_callback(lambda a, b: f"{a}:{b}", arity=2))
+
+
+@hook("$DynFixture.makeFailing")
+def make_failing(context):
+    def fail(*args):
+        raise ValueError("py-boom")
+    return fail
+
+
+@hook("$DynFixture.makeGcProbe")
+def make_gc_probe(context):
+    global probe_ref
+
+    def probe(value):
+        return f"probe:{value}"
+
+    probe_ref = weakref.ref(probe)
+    return probe  # the only strong Python reference ends with this frame
+
+
+def dynamic_python_checks():
+    # Native callers delivered boxed Dynamic values of varying types.
+    assert recorded[0] == (), recorded[0]
+    assert recorded[1] == (7,)
+    assert recorded[2] == (1, 2.5, "x")
+    assert recorded[3] == (1, 2.5, "x", None, True), recorded[3]
+    assert recorded[4] == ()
+    assert recorded[5:8] == [(10,), (20,), (30,)], recorded[5:8]
+    assert recorded[8] == ("late",)
+    assert recorded[9] == (1, 2)
+    assert [type(v) for v in recorded[3]] == [int, float, str, type(None), bool]
+
+    # The probe lost its last Python reference; only the Haxe static keeps it.
+    for _ in range(3):
+        gc.collect()
+        hlmod.gc_major()
+    assert probe_ref() is not None, "HL-held callback was collected with its Python callable"
+
+    # Calling Haxe closures typed Dynamic from Python, with any argument count.
+    varargs = dyn_call("makeVarArgs")
+    assert isinstance(varargs, HlCallable)
+    assert varargs() == "0:"
+    assert varargs(1) == "1:1"
+    assert varargs(1, 2.5, "x", None, True) == "5:1,2.5,x,null,true", varargs(1, 2.5, "x", None, True)
+    assert varargs(*range(20)).startswith("20:0,1,2")
+    assert dyn_call("makeNullary")(1, 2) is None
+    assert dyn_call("makeFixed2")(4, 5) == 45
+    assert dyn_call("makeNone")() == "none"
+    raises(TypeError, dyn_call("makeFixed2"), 1)
+    try:
+        dyn_call("makeThrowing")(1, 2)
+    except RuntimeError as error:
+        assert "boom:2" in str(error), error
+    else:
+        raise AssertionError("Haxe exception from a variadic closure must raise")
+
+    # Python callables converted automatically wherever the parameter is Dynamic.
+    before = len(recorded)
+    assert dyn_call("call3", record, 1, 2.5, "x") == 3
+    assert recorded[before] == (1, 2.5, "x")
+    assert dyn_call("reflectN", lambda *a: sum(a), 3) == 6
+    assert dyn_call("reflectN", lambda: "no args", 0) == "no args"
+    seen = dyn_call("mapN", lambda x: x * 2, 3)
+    assert seen == "2,4,6", seen
+    # ... and it still works as a typed Int->Int through Dynamic.
+    assert dyn_call("viaTyped", lambda x: x + 1, 41) == 42
+    assert dyn_call("typedParam", lambda x: x + 1, 41) == 42
+    # An explicit callback is the same closure type the automatic path produces.
+    explicit = hlmod.make_dynamic_callback(lambda *a: len(a))
+    assert dyn_call("call3", explicit, 1, 2, 3) == 3
+    assert HlCallable(explicit)(1, 2, 3, 4) == 4
+    assert dyn_call("isFunction", explicit) is True
+    holder = dyn_call("holder", None)
+    holder.field = lambda a, b: a + b  # native Dynamic field set through the proxy
+    assert dyn_call("holderCall", holder, 20, 22) == 42
+    # Python callbacks may call back into Haxe and return other native values.
+    assert dyn_call("call1", lambda f: dyn_call("call1", f, 3) + 1, record) == 2
+    # An error in a callback becomes a catchable Haxe exception, seen from Python as RuntimeError.
+    def bad(*args):
+        raise KeyError("py-bad")
+    try:
+        dyn_call("call1", bad, 1)
+    except RuntimeError as error:
+        assert "KeyError" in str(error) and "py-bad" in str(error), error
+    else:
+        raise AssertionError("callback exception must reach the Haxe caller")
+    assert "py-bad" in dyn_call("guarded", bad)
+    raises(ValueError, hlmod.make_dynamic_callback, record, -1)
+    raises(TypeError, hlmod.make_dynamic_callback, 5)
+    print("DYN_PYTHON_CHECKS_OK", flush=True)
+
+
+@hook("$DynFixture.pythonChecks")
+def dynamic_python_checks_hook(context):
+    dynamic_python_checks()

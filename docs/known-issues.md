@@ -46,7 +46,7 @@ A hook receives a `hl.Ref<T>` parameter as an `HlRef` over the caller's stack sl
 A Python callback that raises, with nothing in Python to catch it, is turned
 into a HashLink exception (`Python callback: Traceback ...`) thrown into the
 game. That covers a hook with `safe=False` (or a mod under `HLMOD_STRICT_HOOKS`),
-a Python subclass override, a `make_callback` closure or Python callable that
+a Python subclass override, a `make_callback`/`make_dynamic_callback` closure or Python callable that
 Haxe calls, and any other Python code Haxe invokes directly. (`safe` hooks,
 scheduler ticks and `Event.emit` subscribers catch and log their own errors
 first; none of this applies to them.)

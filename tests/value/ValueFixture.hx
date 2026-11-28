@@ -139,6 +139,7 @@ class ValueFixture {
         check(bytesTotal(fromPython, 3) == 6, "Python-allocated bytes not visible in HL");
         stackRefChecks();
         wideChecks();
+        DynFixture.run();
         Sys.println("VALUE_FIXTURE_OK");
     }
 }
