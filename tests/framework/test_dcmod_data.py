@@ -169,6 +169,22 @@ class PatchTests(unittest.TestCase):
         self.assertIn("'Missing'", logs.output[0])
         self.assertEqual(result["sheets"][1]["lines"][0]["item"], "Missing")   # warnings never block
 
+    def test_clone_does_not_repeat_its_sources_preexisting_problems(self):
+        broken = _document()
+        broken["weapon"]["Sword"]["strikeChain"][0]["stale"] = 1
+        self.text = broken.dumps().encode()
+        clone = lambda db: (db["item"].clone("Sword", "Sword2"), db["weapon"].clone("Sword", "Sword2"))
+        with self.assertNoLogs("heaps.cdb", "WARNING"):
+            result = self.run_patches(("mod_c", clone))
+        self.assertEqual(len(result["sheets"][1]["lines"]), 2)
+        # ...but a problem the clone adds on its own is still reported, and so is one on a plain new line.
+        worse = lambda db: (clone(db), db["weapon"]["Sword2"]["strikeChain"][1]["props"].update(count="x"))
+        cdb._cache.clear()
+        with self.assertLogs("heaps.cdb", "WARNING") as logs:
+            self.run_patches(("mod_w", worse))
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("Sword2", logs.output[0])
+
     def test_removal_is_named_in_dangling_reference(self):
         with self.assertLogs("heaps.cdb", "WARNING") as logs:
             self.run_patches(("mod_rm", lambda db: db["item"].remove("Sword")))
@@ -200,11 +216,38 @@ class CloneWeaponTests(unittest.TestCase):
         with self.assertRaisesRegex(cdb.CdbError, "no item 'Swrd'.*similar ids: Sword"):
             self.captured[0](_document())
 
+    def test_weapon_row_in_a_power_group_does_not_warn(self):
+        db = _document()
+        db["item"]["Flask"]["group"] = 3
+        db["weapon"].lines.append({"item": "Flask", "strikeChain": []})       # like the game's FlyingSword
+        self.data.clone_weapon("Flask", "Flask2")
+        with self.assertNoLogs("dcmod.data", "WARNING"):
+            self.captured[0](db)
+        self.assertIn("Flask2", db["weapon"])
+
     def test_non_weapon_group_warns(self):
         self.data.clone_weapon("Flask", "Flask2")
         with self.assertLogs("dcmod.data", "WARNING") as logs:
             self.captured[0](_document())
         self.assertIn("not a weapon group", logs.output[0])
+
+
+REAL_PAK = Path.home() / ".local/share/Steam/steamapps/common/Dead Cells/res.pak"
+
+
+@unittest.skipUnless(REAL_PAK.exists(), "Dead Cells res.pak not installed")
+class RealDataTests(unittest.TestCase):
+    """clone_weapon / weapons.define against the game's own data.cdb (tools/check_weapons.py checks all
+    141 weapons; this samples melee, bows, shields, a stale-column weapon, linked pairs and a skill)."""
+
+    def test_sampled_weapons_clone_cleanly_and_define_data_side_works(self):
+        checker = _load("check_weapons_tool", "tools/check_weapons.py")
+        report = checker.run(REAL_PAK, only=["Rapier", "FastBow", "ParryShield", "DashSword", "OilSword",
+                                             "CrossBow", "GoldDigger", "FlyingSword"])
+        self.assertEqual(len(report.checked), 8)
+        self.assertEqual(report.failed, {})
+        self.assertEqual(report.define_failures, {})
+        self.assertEqual(report.warnings, [])
 
 
 def _mo(entries: dict[str, str], big=False) -> bytes:

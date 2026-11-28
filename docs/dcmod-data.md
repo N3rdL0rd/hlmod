@@ -18,8 +18,8 @@ the file.
 from dcmod import data
 
 data.modify("item", "HealthFlask", name="Bigger Flask")
-data.set("weapon", "RapierBase", "strikeChain[2].power[0]", 40)   # one value, by path
-data.clone_weapon("RapierBase", "MyRapier", item={"name": "My Rapier"})
+data.set("weapon", "Rapier", "strikeChain[2].power[0]", 40)   # one value, by path
+data.clone_weapon("Rapier", "MyRapier", item={"name": "My Rapier"})
 
 @data.patch()
 def rebalance(db):                       # full access, any logic
@@ -91,7 +91,38 @@ a line does not count as changing the source.
 
 `data.clone_weapon(source, new_id, item=..., weapon=...)` fails with a clear
 error (naming similar ids) when `source` has no `item` row, and warns when its
-item group is not a weapon group (4 Melee, 5 Ranged, 6 Shield).
+item group is not a weapon group (4 Melee, 5 Ranged, 6 Shield) and it has no
+`weapon` row (the game's `FlyingSword` is a Power-group item *with* a `weapon`
+row: cloning it is fine, but the copy is not lootable as a weapon).
+
+Checked against the real `data.cdb` (`python3 tools/check_weapons.py`, offline, reads
+`res.pak`): all 141 `weapon` rows clone cleanly through the real patch path. The
+item row, the `weapon` row and every sub-sheet (`item@props`, `item@commonProps`,
+`item@tags`, `weapon@strikeChain` and its `props`/`area`/`fxProps`/...) are deep
+copies with only the key changed; the clone sits in the source's group and keeps
+`group`, `tier1`/`tier2`, `droppable`. `validate()` reports nothing for a clone
+beyond what its source already has: the game's data ships with 114 stale-column
+problems (e.g. `item.legendAffix`, `weapon@strikeChain.fxFrame`), and a clone repeats
+those of its source, which `CastleDB.new_problems` (used for the log) does not count
+as new. Sub-sheet rows have no ids of their own, so nothing collides.
+
+Limitations:
+
+* **Linked weapons still point at the originals.** The row is copied verbatim, so
+  `item.commonProps.item` / `legendaryForm` / `reqItem` and `props.item2` keep naming
+  the source's partner: a clone of `CrossBow` has `CrossBowOffHand` as its off-hand
+  (whose own link points back at `CrossBow`, not the clone). Affects 22 weapons
+  (the crossbow/lantern/tick-scythe/snake-sword/club pairs, `GoldDigger` ->
+  `GoldDiggerEvolved`, `MachetePistol`, `HardLightSword`, `FlyingSword`); override with
+  `item={"commonProps": {...}}` after cloning the partner too.
+* The copy shares the source's `name`/`gameplayDesc`/`ambiantDesc` lang keys (and
+  icon) unless you override them (`dcmod.weapons.define` does, with `<ID>_NAME` ...).
+* A text key is generated as `<ID upper>_NAME`: the game has no two item ids that
+  differ only by case, so these are unique, but two of *your* ids differing only in
+  case would share keys.
+* `weapon` rows are keyed by their `item` column and the sheet has no unique-id
+  column, so `validate()` does not flag a duplicate `weapon` row; `clone_weapon`
+  refuses a new id that already exists in `item`, which prevents it.
 
 ## Languages (`dcmod.lang`)
 

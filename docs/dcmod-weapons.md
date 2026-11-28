@@ -202,7 +202,19 @@ self-driving test mod run through `/tmp/dc-live.sh`:
   the game's 9104-byte file became the 12988-byte file in the directory) and
   `assets.replace` serves a different file for another resource, both read through
   `hxd.Res.load(...).entry.getBytes()`; untouched resources still come from `res.pak`.
-* `tools/gen_weapon_classes.py` regenerated the table (141 ids = the 141 `weapon` rows).
+* `tools/gen_weapon_classes.py` regenerated the table (141 ids). The table and the `weapon`
+  sheet (141 rows) differ by two: `GoldDiggerEvolved` has an `item` row but no `weapon` row
+  (a skill-like weapon: `define` clones just the item row, constructor arg `True`), and
+  `FlyingSword` has a `weapon` row but no table entry (and is in the Power group, so
+  clones of it are not lootable as weapons).
+* Offline, against the real `data.cdb` (`python3 tools/check_weapons.py`; ~90 s): `clone_weapon`
+  of each of the 141 weapons that have an item and a weapon row: 141 checked, 141 clean
+  (no new validator problems, sub-sheets copied, group/tiers/droppable kept, no lang-key
+  clash); `define` data side (defaults, `unlocked=False` with `drops=False` and
+  `blueprint_from`, `name`/`description`/`flavor`/`icon`, item overrides, path edits on the
+  clone) on `Rapier`, `FastBow`, `ParryShield`, `GoldDiggerEvolved`, including the factory's
+  extra constructor args. Limitation found: linked weapons (off-hands, legendary forms)
+  keep pointing at the original partner, see [`clone_weapon`](./dcmod-data.md#clone_weapon).
 
 Not verified: a *natural* drop from a chest/mob in a real run (the pool filter above is
 reproduced, not observed; it needs a human run: start a run with the
