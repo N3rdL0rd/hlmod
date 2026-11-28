@@ -58,12 +58,15 @@ Things that pass their tests but were never seen in the real game:
 ## 3. `dcmod` gaps
 
 - **Events.** Hero attack/dash/jump have no single-call hook point (poll `hero_update`).
-- **Weapons.** `clone_weapon` does not re-link paired weapons (22 weapons: off-hand halves,
-  legendary forms; clone the partner and override `commonProps`). `FlyingSword` has a
-  weapon row but no entry in `weapon_classes.json`.
-- **Debug commands.** `game <seed>` does not work (it needs a non-null `options.debug`, which
-  dcmod deliberately leaves null). Runs using them can still unlock achievements and send run
-  stats; the game has no cheat flag, so a dcmod-side marker would be needed.
+- **Weapons.** `clone_weapon`/`weapons.define` re-link paired weapons (`linked="clone"`: the
+  22 linked weapons are cloned as closed sets with derived partner ids; partners get factories).
+  What remains is class code that hard-codes ids (`CrossBowOffHand` ammo refill, snake sword
+  swap, `CombinedTickScythe`: `data.CLASS_LITERALS`), which a copy still reaches the originals
+  through. `FlyingSword` has a weapon row but no entry in `weapon_classes.json`.
+- **Debug commands.** `game <seed>` works (dcmod replaces the game's command; the seed reaches
+  `User.newGame` through a hook, `options.debug` stays null). Runs using debug commands can still
+  unlock achievements and send run stats; the game has no cheat flag, so a dcmod-side marker
+  would be needed.
 - **Options widgets.** No free text or number typing (the game has no such options widget);
   `addRadioWidget`/`addRadioLangWidget` single-choice rows and keybind rows are not exposed.
 - **Saves.** Mod slot data does not follow Steam Cloud (dcmod warns once). A design exists in

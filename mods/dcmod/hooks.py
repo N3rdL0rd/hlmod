@@ -6,7 +6,7 @@ from stubs import ui
 from stubs import h2d
 from stubs.pr import Game, TitleScreen
 from stubs.ui import NewsPanel
-from . import builds, console, debug, events, globals, lang, menu, saves, weapons
+from . import builds, console, debug, events, game_command, globals, lang, menu, saves, weapons
 from .settings import settings
 from .util import log
 
@@ -18,9 +18,15 @@ _SAVE_FILE = re.compile(r"^(?:save/)?user_(\d+)\.dat$")
 def hook_console_ctor(self: HookContext[[ui.Console], None], this: ui.Console) -> None:
     globals.CONSOLE = this
     self.call_next(this)
-    debug.activate(this, settings, log)
+    debug.activate(this, settings, log, game_command.register)
     log("Console initialized!")
     events.console_ready.emit(this)
+
+@hook("User.newGame", optional=True, safe=True)
+def hook_user_new_game(self: HookContext[[Any, int, Any, bool, bool, Any], None], this: Any, seed: int, lvl: Any, is_twitch: bool,
+                       is_custom: bool, mode: Any) -> None:
+    """`game <seed>` (dcmod.game_command): the run's seed is consumed here and nowhere else."""
+    self.call_next(this, debug.override_seed(seed), lvl, is_twitch, is_custom, mode)
 
 @hook("ui.Console.log", optional=True, safe=True)
 def hook_console_log(self: HookContext[[ui.Console, str, Optional[int]], None], this: ui.Console, logText: str, color: Optional[int]) -> None:

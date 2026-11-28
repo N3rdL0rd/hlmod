@@ -116,8 +116,8 @@ Caveats:
   gated on them (only the game's own mods, training and custom games are). While
   the setting is on, `block_score_submission` is forced on (a warning is printed
   at startup), so no leaderboard score is sent; the other two are your risk.
-- `game <seed>` writes `Options.debug.seed`, which stays null, so it fails with a
-  null access (printed by the console); use the title screen instead.
+- The game's own `game <seed>` writes `Options.debug.seed`, which stays null, so it would fail with a
+  null access; dcmod replaces it, see [`game [seed]`](#game-seed) below.
 
 | Command (aliases) | Does |
 |---|---|
@@ -127,7 +127,7 @@ Caveats:
 | `gold [n]` | Add hero money (default 10000000) |
 | `debt [n]` | Add hero debt |
 | `cells [n]` (`c`, `cell`) | Add cells (default 500) |
-| `game [seed]` | Starts a game with a specific seed (needs `Options.debug`; fails, see above) |
+| `game [seed]` | Starts a new run, with a specific seed if given (dcmod's replacement, see below) |
 | `resetBuild` (`rb`) | Reset tiers/itemLevels/affixes |
 | `tiers <b> [t] [s]` (`t`, `tier`) | Set hero tiers |
 | `chkTier` (`ct`, `ctier`) | Test tiers |
@@ -141,6 +141,39 @@ Caveats:
 | `testCooldown <n> <t>` (`testCd`) | Test x numbers of cooldowns at the same time |
 | `anim <n> [s] [dur]` | Play a hero animation |
 | `toggleAllCursedLevels` | All next levels will be cursed |
+
+### `game [seed]`
+
+The game's `game` command is `Main.options.debug.seed = seed; options.save(); Main.launchGame(LaunchMode.Debug(...))`.
+`Options.debug` is the only thing that carries the seed: `Main.initGame` reads
+`options.debug.seed` (only for `LaunchMode.Debug`, `useDebug` true) into the local `seed` it hands to
+`User.newGame(seed, level, ...)`, which builds the run's `GameData` (`gameSeed`, from which the level
+generator and loot random streams are seeded). With dcmod's `options.debug == null` the original fails.
+
+With `game_debug_commands` on, dcmod registers its own `game` command (through its console, which is
+consulted before the game's table, so it wins for this name). `options.debug` stays null; the command
+
+* starts the run the title screen's New game starts, `Main.launchGame(LaunchMode.NewGame(false, false), null, null)`
+  (the arguments the game's own `game` passes for the transition), so the title screen, the autosave on level
+  change, the starting equipment and the HUD are all the normal ones;
+* remembers the seed for the one `User.newGame` call that follows; a hook on `User.newGame` swaps its
+  random seed for the remembered one, once (`dcmod.debug.override_seed`). Nothing else in the game reads
+  the seed, and a launch that fails leaves no seed behind.
+
+```
+/game            -> Starting a new run (random seed)       (the game's behaviour without a seed)
+/game 31337      -> Starting a new run with seed 31337
+/game abc        -> /game: seed: 'abc' is not an integer
+usage: /game [seed:int]
+```
+
+Live check (real game, `game_debug_commands` on): `/game 31337` printed `Starting a new run with seed 31337`,
+the game logged `New game with seed : 31337` and `Generate level PrisonStart with level seed 31337`,
+`Game.ME.data.gameSeed` read back 31337 and `Main.ME.options.debug` was still null.
+
+The seed is a 32-bit integer. A seed gives the same level layout the same way the game's own
+`game <seed>` and daily runs do; whatever depends on player input or real-time events still differs
+from run to run.
 
 ## Mirroring logs into the console
 
