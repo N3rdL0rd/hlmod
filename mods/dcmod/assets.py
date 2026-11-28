@@ -36,7 +36,6 @@ rows): reuse existing animation ids. See `docs/dcmod-weapons.md`.
 """
 from __future__ import annotations
 
-import glob
 import inspect
 from pathlib import Path
 
@@ -75,15 +74,15 @@ def add_dir(path: str | Path) -> Registration:
 
 
 def replace(resource: str, file: str | Path) -> Registration:
-    """Serve `file` whenever the game reads the existing resource `resource`
-    (a game path like `sfx/weapon/weapon_pan_hit1.wav`). The file is read
-    each time, so you can edit it while the game runs. Only replaces
-    resources that exist; to add new ones use `add_dir`."""
+    """Serve `file` whenever the game reads the resource `resource` (a game
+    path like `sfx/weapon/weapon_pan_hit1.wav`), whatever its size and
+    however the game reads it (whole, streamed, ranges). The file is read
+    from disk on each load, so you can edit it while the game runs. A path
+    the game does not have becomes readable too, but only `add_dir` files
+    show up in directory listings."""
     source = Path(file)
     if not source.is_absolute():
         base = _caller_dir()
         if base is not None:
             source = base / source
-    if not source.is_file():
-        raise FileNotFoundError(f"{source} does not exist")
-    return heaps.transform(glob.escape(resource), lambda _path, _data: source.read_bytes())
+    return heaps.replace(resource, source)

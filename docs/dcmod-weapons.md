@@ -151,9 +151,9 @@ assets.replace("sfx/weapon/weapon_pan_hit1.wav", "my_hit.wav")
 same *game resource path* replaces the game's resource when loaded through
 `hxd.Res`, and a file at a new path becomes loadable. List game paths with
 `python3 tools/res.py pak list <game>/res.pak 'sfx/weapon/*'`. Both calls return
-a `Registration`, so unloading your mod removes them. `replace` serves one file
-for one existing resource through [`heaps.transform`](./heaps.md) (the file is
-re-read on every load).
+a `Registration`, so unloading your mod removes them. `replace` is
+[`heaps.replace`](./heaps.md#replacing-one-resource-heapsreplace): one file for
+one game path, read from disk on each load, any size.
 
 What a custom weapon usually needs:
 
@@ -179,6 +179,13 @@ change its numbers, sounds and icon.
 * A loose file replacing a resource used to crash Dead Cells during start-up
   (`path() not implemented` from `Assets.init`): the overlay's file entry now
   answers `path`, `directory`, `extension` and the availability getters itself.
+* Replaced and transformed resources are served on every way the game reads
+  an entry, not just `getBytes`: images too (`Image.getSize` probes the header
+  through the entry's `open`/`read` stream, which used to see nothing of a
+  loose file), `getSign`, and directory listings, so a loose-only file shows up
+  in `Res.load(dir).entry.iterator()`. Dead Cells does not stream sound or music
+  from the entry; the whole file is read, so Ogg size is no obstacle. What the
+  game reads, per resource class, is tabulated in [heaps](./heaps.md#what-dead-cells-actually-reads).
 
 ## What was verified
 
@@ -202,6 +209,11 @@ self-driving test mod run through `/tmp/dc-live.sh`:
   the game's 9104-byte file became the 12988-byte file in the directory) and
   `assets.replace` serves a different file for another resource, both read through
   `hxd.Res.load(...).entry.getBytes()`; untouched resources still come from `res.pak`.
+* Streamed paths, live: with `heaps.replace` on one `sfx/weapon` file and a
+  `heaps.transform` on another, reading them through a real `hxd.fs.FileInput`
+  (the stream `Image.getSize` uses) returned the replacement and the
+  transformed bytes, `Sound.getData` decoded both, a loose-only directory
+  listed and `exists` found it, and the game started with no errors.
 * `tools/gen_weapon_classes.py` regenerated the table (141 ids). The table and the `weapon`
   sheet (141 rows) differ by two: `GoldDiggerEvolved` has an `item` row but no `weapon` row
   (a skill-like weapon: `define` clones just the item row, constructor arg `True`), and

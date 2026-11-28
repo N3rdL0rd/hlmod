@@ -30,12 +30,16 @@ def main() -> None:
         shutil.copytree(root / "mods/heaps", mods / "heaps", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(fixture / "heaps_overlay_mod.py", mods / "heaps_overlay_mod.py")
         shutil.copytree(fixture / "overlay_res", mods / "overlay_res")
+        shutil.copytree(fixture / "replace_src", mods / "replace_src")
         bytecode = work / "HeapsFixture.hl"
-        for mode in ("debug", "release"):
-            print(f"=== Heaps fixture: {mode} ===", flush=True)
+        # "dc" mirrors Dead Cells' older Heaps (stateful open/read stream on the
+        # entry, no `readBytes`/`size`/`dir`); "readbytes" adds the newer
+        # random-access API that the overlay must serve too.
+        for mode, api in (("debug", "dc"), ("release", "dc"), ("debug", "readbytes"), ("release", "readbytes")):
+            print(f"=== Heaps fixture: {mode}, {api} API ===", flush=True)
             subprocess.run(
                 [args.haxe, "-cp", str(fixture), "-main", "HeapsFixture", "-hl", str(bytecode)]
-                + (["-debug"] if mode == "debug" else []),
+                + (["-debug"] if mode == "debug" else []) + (["-D", "heaps_readbytes"] if api == "readbytes" else []),
                 check=True, timeout=60,
             )
             result = subprocess.run(
@@ -48,8 +52,9 @@ def main() -> None:
                 raise SystemExit(f"Heaps fixture exited with status {result.returncode}")
             for marker in (
                 "HEAPS_FIXTURE_OK", "HEAPS_OVERLAY_OVERRIDE_OK", "HEAPS_OVERLAY_PASSTHROUGH_OK",
-                "HEAPS_TRANSFORM_OK", "HEAPS_FORWARD_OK", "HEAPS_CDB_OK", "HEAPS_FRAME_OK",
-            ):
+                "HEAPS_TRANSFORM_OK", "HEAPS_FORWARD_OK", "HEAPS_STREAM_OK", "HEAPS_LISTING_OK",
+                "HEAPS_LARGE_OK", "HEAPS_CDB_OK", "HEAPS_FRAME_OK",
+            ) + (("HEAPS_READBYTES_OK",) if api == "readbytes" else ()):
                 if marker not in result.stdout:
                     raise SystemExit(f"Heaps fixture did not reach {marker}")
 

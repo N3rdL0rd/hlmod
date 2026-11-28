@@ -281,5 +281,35 @@ class CastleDBTests(unittest.TestCase):
         self.assertEqual(cdb.apply_patches("untouched.cdb", b"raw"), b"raw")
 
 
+class OverlayByteCacheTests(unittest.TestCase):
+    """The bound on rewritten resources the heaps overlay keeps in memory."""
+
+    def setUp(self):
+        self.cache = _load("heaps_cache", "mods/heaps/_cache.py").ByteCache(10)
+
+    def test_evicts_least_recently_used_to_stay_within_the_bound(self):
+        self.cache.put("a", b"aaaa")
+        self.cache.put("b", b"bbbb")
+        self.cache.get("a")
+        self.cache.put("c", b"cccc")
+        self.assertIsNone(self.cache.get("b"))
+        self.assertEqual((self.cache.get("a"), self.cache.get("c")), (b"aaaa", b"cccc"))
+        self.assertEqual(self.cache.size, 8)
+
+    def test_a_value_over_the_bound_is_never_stored(self):
+        self.cache.put("small", b"12345")
+        self.cache.put("huge", b"x" * 11)
+        self.assertIsNone(self.cache.get("huge"))
+        self.assertEqual(self.cache.get("small"), b"12345")
+
+    def test_replacing_a_key_and_shrinking_the_limit_keep_the_total_exact(self):
+        self.cache.put("a", b"aaaaaa")
+        self.cache.put("a", b"aa")
+        self.assertEqual(self.cache.size, 2)
+        self.cache.put("b", b"bbbbbb")
+        self.cache.set_limit(5)
+        self.assertEqual((self.cache.get("a"), self.cache.get("b"), self.cache.size), (None, None, 0))
+
+
 if __name__ == "__main__":
     unittest.main()

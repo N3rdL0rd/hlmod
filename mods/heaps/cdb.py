@@ -764,7 +764,7 @@ def register(fn: Callable[[CastleDB], Any], *, target: str = DEFAULT_TARGET, pri
     from modcore import Registration
     from modcore._lifecycle import _activate
 
-    from . import transform
+    from . import invalidate_cache, transform
 
     _sequence += 1
     entry_id = _sequence
@@ -778,6 +778,7 @@ def register(fn: Callable[[CastleDB], Any], *, target: str = DEFAULT_TARGET, pri
             _patches.pop(target, None)
             _transforms.pop(target).close()
         _generation += 1
+        invalidate_cache()
 
     registration = Registration(remove)
     entries = _patches.setdefault(target, [])
@@ -789,6 +790,7 @@ def register(fn: Callable[[CastleDB], Any], *, target: str = DEFAULT_TARGET, pri
     index = next((i for i, item in enumerate(entries) if item[0] < priority), len(entries))
     entries.insert(index, (priority, entry_id, fn, registration))
     _generation += 1
+    invalidate_cache()
     return registration
 
 
