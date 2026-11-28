@@ -208,6 +208,14 @@ rule or raises instead of guessing - this list is that specification:
 - Integers are range-checked, including signed 64-bit values. `Bool` requires a
   Python `bool`. Strings preserve UTF-16 contents, embedded NULs, and leading BOM
   characters. Incompatible object and closure types raise `TypeError`.
+- A primitive parameter with a default value (`x:Int = 5`, which the compiler
+  passes as a `ref<T>`: null means "use the default") accepts a plain `bool`,
+  `int` or `float` (or `None`) in a native call; hlmod boxes it. `Null<T>`/`?x:Int`
+  parameters take plain values too. Hand-built `HlRef`s still work. A real
+  by-reference `hl.Ref<T>` parameter looks identical in the type table, so hlmod
+  inspects the callee's bytecode (null-test, then a read of `*ref` before any
+  write) and refuses a plain value otherwise with a `TypeError` naming the
+  function, parameter and expected type: pass an `HlRef` there.
 - `HlArray` is a live native-array proxy, not a copied Python list. Its indexing
   reads/writes native storage; `HlArray.create(type_index, values)` creates
   an array with an explicit element type. Plain lists are not implicitly cast to

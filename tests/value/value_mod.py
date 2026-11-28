@@ -129,7 +129,43 @@ def python_checks(context, choice, record, child):
     assert HlBytes.from_bytes("hi".encode("utf-16-le")).decode(length=4) == "hi"
     raises(TypeError, HlBytes, HlPtr(1, 8))
     reference.value = 73
+    check_boxing()
     print("PYTHON_VALUE_CHECKS_OK", flush=True)
+
+
+def check_boxing():
+    """Plain values for `x:T = default` parameters (compiled as ref<T>) are boxed; real hl.Ref<T> ones are not."""
+    assert call("defaultInt", None) == "int:5"
+    assert call("defaultInt", 7) == "int:7" and call("defaultInt", -3) == "int:-3"
+    assert call("defaultBool", None) == "bool:true" and call("defaultBool", False) == "bool:false"
+    assert call("defaultFloat", None) == "float:1.5"
+    assert call("defaultFloat", 2.5) == "float:2.5" and call("defaultFloat", 2) == "float:2"
+    assert call("defaults", 3, "x", False) == "x/int:3/bool:false"
+    assert call("defaults", None, "y", None) == "y/int:5/bool:true"
+    # Null<T> (`?x:Int`) parameters take plain values as well.
+    assert call("nullableInt", None) == "null" and call("nullableInt", 4) == "int:4"
+    # Hand-boxed references keep working.
+    ref_type = inspect_native(hlmod.function_type_index(hlmod.findex_for_name("$ValueFixture.defaultInt")))["arguments"][0]["type_index"]
+    assert call("defaultInt", HlRef.create(ref_type, 9)) == "int:9"
+
+    def refuses(fragments, *args):
+        try:
+            call(*args)
+        except TypeError as error:
+            for fragment in fragments:
+                assert fragment in str(error), (fragment, str(error))
+            return
+        raise AssertionError(f"Expected TypeError from {args}")
+
+    refuses(("defaultInt", "count", "ref<i32>", "str"), "defaultInt", "7")
+    refuses(("defaultInt", "count", "int"), "defaultInt", 1.5)
+    refuses(("defaultInt", "count"), "defaultInt", True)
+    refuses(("defaultBool", "flag", "bool"), "defaultBool", 1)
+    refuses(("defaults", "flag"), "defaults", 1, "x", "no")
+    raises(OverflowError, call, "defaultInt", 2 ** 40)
+    # A genuine hl.Ref<T> parameter still demands a reference.
+    refuses(("readRef", "value", "by-reference", "HlRef"), "readRef", 5)
+    assert call("readRef", HlRef.create(ref_type, 21)) == 21
 
 
 @hook("$ValueFixture.gcChecks")
