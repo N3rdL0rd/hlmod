@@ -7,7 +7,7 @@ python3 tests/sanitize/run.py                 # build hlmod-hl/build-asan (ASAN+
 python3 tests/sanitize/run.py --no-build --suites value bridge
 python3 tests/sanitize/run.py --no-build --python-checks --asan-options detect_leaks=1   # PYTHONMALLOC=malloc + PYTHONDEVMODE=1 + LeakSanitizer
 python3 tests/sanitize/valgrind.py --suites value bridge interfaces   # stock JIT build under memcheck
-python3 tests/sanitize/valgrind.py --tool helgrind --suites uncaught profiler   # or --tool drd
+python3 tests/sanitize/threads.py --tool drd --timeout 420   # watchdog + profiler sampler threads; or --tool helgrind (very slow)
 ```
 
 `run.py` routes `hl` through a wrapper that tees the child's stderr into `hlmod-hl/build-asan/logs/*.report`
@@ -48,3 +48,15 @@ hlmod's own files are never listed.
 - Valgrind cannot decode REX.W on xmm-to-xmm instructions (`comisd`, `xorpd`); the HL JIT used to emit it (the CPU ignores
   it). `jit.c` `op()` now clears REX.W for `RFPU,RFPU` operand forms, which makes JIT-compiled float code runnable.
 - Runs are 20-50x slower; the suites' own timeouts are generous enough for `value`, `bridge`, `interfaces`, `harmony`, `events`, `uncaught`, `profiler`.
+
+## Thread checks (`threads.py`)
+
+`threads.py` runs profiler and uncaught-watchdog scenarios one process each under drd/helgrind and prints race contexts left after
+`valgrind.supp` + `threads.supp`. Helgrind/drd only understand pthread primitives, so these hand-rolled handshakes are listed in
+`threads.supp`, each checked by reading the code:
+- profiler SIGPROF handshake (`sigprof_handler`): ordering goes through `tgkill` + signal delivery + semaphores.
+- profiler record list: written only by the sampler thread, read/freed by the session owner after `loop_running` drops
+  (volatile flag with `PROF_BARRIER()` on both sides; the sampler is never joined).
+- `hlmod_uncaught.c` `lock`/`unlock`: an atomic acquire/release spinlock. The watchdog thread touches only `g_armed` under it and never HL/Python state.
+Scenarios are slow (50-200x): the fixtures' wall-clock assertions are ignored, only the race reports count.
+ThreadSanitizer was not run: `libtsan.so.2` is not installed here (the gcc `libtsan.so` linker script is dangling).
