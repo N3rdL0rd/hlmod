@@ -4,120 +4,109 @@ sidebar_position: 21
 
 # Roadmap: what is still missing
 
-A working list of known shortfalls in `dcmod` and in hlmod's tooling, ordered by
-how much they cost a mod author. "Verified" means exercised in the real game or
-by a test; anything not so marked was written against decompiled code and has
-not been seen working.
+A working list of what is known to be missing or unproven in `dcmod` and in hlmod's
+tooling. "Verified" means exercised in the real game or by a test; "needs a live check"
+means it was written against decompiled code and passes its tests, but has not been seen
+working in the real game or on the platform in question.
 
-## 1. Verify what is written (do first)
+## Recently done
 
-- **Remaining `dcmod` live checks.** Seen working in the real game: startup
-  events, `data` patching, `lang`, per-slot data (including slot copy/delete
-  following the game), the scheduler, the options-menu rows (button and
-  toggle callbacks), the console hook, score blocking, `run_started`/`run_ended`,
-  `hero_ready`/`hero_update`/`hero_dispose`, `save_loading`/`save_loaded`,
-  `before_save`/`after_save`, `save_copied`/`save_deleted`, the tutorial weapon,
-  and `weapons.register` + `clone_weapon` for a second id (the factory ran).
-  Cloned 10-strike weapon combo and `skip_logos` were confirmed by hand. Found
-  and documented: `hero_ready` fires before the game places the hero (tile 0,0;
-  the spawn is only set before the first `hero_update`). A `hero_placed`-style
-  event could remove that footgun.
-- **An automated live-game smoke test.** Today this means starting Steam and
-  running a throwaway mod by hand. A scripted run (isolated cwd, cloud writes
-  blocked, REPL attached, exit after N frames) that asserts the event order
-  would catch version drift. It needs Steam, so it can only be a local or
-  self-hosted job.
-- **Unit tests for the pure-Python parts of `dcmod`** with the native layer
-  faked: `lang.resolve`, `saves.copy_slot`/`delete_slot`, `console.dispatch`,
-  `menu` registration, `weapons.register` collisions. Currently none exist.
-- **Windows.** The pak writer replaces files with `os.replace` while the source
-  may still be memory-mapped, which fails on Windows; `PakFile.close()` and the
-  atomic writes have only run on Linux.
-- **Game version drift.** `predictable_stamp` is build-specific (now off by
-  default), and hook names were resolved against one Steam build. Add a
-  version table (several accepted bytecode hashes, since `assert_code_sha`
-  takes one) and a startup report listing every `optional` hook that was
-  skipped.
+Offline-verified (unit tests, fixtures, real-data harnesses); live checks are tracked below.
 
-## 2. `dcmod.console`
+| Area | What landed |
+|---|---|
+| dcmod | Console (typed arguments, aliases, `/help`, Tab, tolerant tokenizer, logger mirror); hero/mob/level/loot/item events incl. `hero_placed`; Mods options pages, pause buttons, settings page with toggles, sliders, selectors and colour rows; localisable menu/console text (`lang.key`, `en` + `fr`); `weapons.define` + `dcmod.assets`; data path edits, validation and overlap warnings; `.po`/`.mo` language files; opt-in game debug commands; accepted-builds table; pause-aware timers |
+| Native | Plain values for defaulted `ref<T>` parameters; stack-backed `hl.Ref` arguments in hooks; 64-argument dynamic calls; uncaught-error policy with crash reports and a watchdog; profiler session rewrite; HL worker-thread stack registration fix; `Dynamic` callbacks from Python and calling `nargs == -1` closures |
+| Framework | Hooks are safe by default (`safe=False` / `HLMOD_STRICT_HOOKS`); skipped-hook startup report; version-aware dependencies; op-level bytecode patches (`mode: edit`); `heaps` streamed reads, loose-only listings, `heaps.replace`; `heaps.cdb` field removal, list edits, custom types; pak size rules, atlas and colorswap tooling; readable stub names |
+| SDK | `hlmod-sdk find`/`show`, templates, `pack`, `install-mod` (see `docs/hlmod-sdk.md`) |
+| Windows | Review pass: six defects fixed; a MinGW build runs the fixture suites under Wine. Nothing has run on real Windows or MSVC |
 
-Done (typed arguments, aliases, `/help`, completion, tolerant tokenizer,
-logger mirroring). Not verified: a physical Tab press, and command/handler
-removal on a real mod unload.
+## 1. Live checks still owed (do first)
 
-## 3. Rest of `dcmod`
+Things that pass their tests but were never seen in the real game:
 
-- **Options menu.** No slider (the widget takes 12 arguments; hlmod can pass 9).
-  Labels are not localised; non-bool settings have no widget. Not seen on screen
-  yet: the Mods row alignment, page toggles and pause buttons.
-- **Events.** Done: hero/mob/level/loot/item events (see `docs/dcmod-events.md`).
-  Missing: hero attack/dash/jump (no single-call hook point found) and `level_left`
-  through a real exit door (unseen live).
-- **Weapons.** `weapons.define`, drop pools and `dcmod.assets` are done. Unproven:
-  a natural drop in a real run, blueprint unlock at the Collector, a custom icon
-  atlas rendering, and any build other than the Steam one (the id table is keyed
-  by hlboot hash; regenerate with `tools/gen_weapon_classes.py`).
-- **Data.** Path edits, validation and overlap warnings are done. `clone_weapon`
-  on real data has only been checked in unit tests.
-- **Saves.** Mod slot data does not follow Steam Cloud; dcmod now warns once per
-  session. Syncing and schema versioning for `Store` remain open.
-- **Lang.** `.po`/`.mo` files are supported; `.po` sources of the game itself are
-  not in the pak.
-- **Run-time score safety.** `block_score_submission` hooks `canSaveScore`;
-  verify it actually prevents submission rather than just resolving.
-- **Interplay with the game's own mod layer** (`tool.mod.ModManager`,
-  `CDBManager`): not studied beyond the reload hook.
+- **Menus.** How the Mods pages, sliders/selectors/colour rows, the settings page and
+  pause-menu buttons look and navigate (keyboard, gamepad), in English and French (font
+  coverage of accented characters); `set` ran twice per selector push in a live check (idempotent,
+  cause unknown); a language switch while a Mods page is open.
+- **Console.** A physical Tab press, command/handler removal on a real mod unload, `/help`
+  and Tab listing the game's own debug commands, running the debug commands in a run.
+- **Hooks on `ref` parameters.** Hook `Data.loadFrom` and `Tool.Save.delete` directly and
+  remove dcmod's workarounds and `allow_refs` uses (now no-ops); plain values boxed for the
+  options widgets; the scheduler pause (`Game.ME.paused`).
+- **Weapons.** A natural drop in a run, blueprint unlock at the Collector, a custom icon
+  atlas, a repacked atlas/palette loaded through `assets.add_dir`, a mod pak near the 2^31 limit.
+- **Safety.** `block_score_submission` actually preventing submission; the uncaught-error
+  policy and profiler against the real game (the Dead Cells `ErrorHandler` hang was never
+  reproduced).
+- **`hxbit`.** A save/load round trip of a Python-subclass instance (see
+  `reports/hxbit-hooking.md`: expected to reload as the base class, unobserved).
+- **Assets.** Replaced images of different dimensions rendering; audible results of replaced
+  sounds; `heaps.transform` on a large real music file.
 
-## 4. Native layer (`hlmod-hl`, C)
+## 2. Platforms
 
-These are the limits that forced workarounds above. Each is a C change.
+- **Windows.** Compile and run the MSVC leg; `tests/uncaught` and `tests/profiler` on real
+  Windows (watchdog, `_exit`, thread suspension); the wide-character path code with a non-ASCII
+  user directory; the stderr redirection in `console_proxy.c`; stub file names that differ only by
+  case. The new profiler CI step is `continue-on-error`.
+- **macOS.** Not supported. See `reports/macos.md` (gitignored, local) for the assessment:
+  hardened-runtime/signing vs. code patching, `DYLD_*`, an embedded Python bundle, and the
+  x86-64-under-Rosetta route.
+- **x86-64 only.** Native hooks use an x86-64 prologue decoder; aarch64 is out of scope for this branch.
 
-- **Auto-box plain values for `ref<T>` parameters.** Today a nullable-primitive
-  parameter (`Null<Bool>`, `?x:Int`) accepts only `None` or a hand-built
-  `HlRef`; `dcmod.menu` boxes manually. Accepting a Python `bool`/`int`/`float`
-  would remove a whole class of friction.
-- **Receive stack-backed references in hooks.** A hook on a function with a
-  `ref` parameter cannot receive it (the call raises from inside the game), so
-  `register_hook` now refuses such targets. Copying the value in would make
-  `Data.loadFrom` and `Save.delete` hookable directly.
-- **Lift the 9-argument limit on dynamic calls**, which blocks
-  `addSliderWidget` and any large native signature.
-- **Create closures for `Dynamic`-typed callbacks from Python**, needed for the
-  game's own `addCommand(name, help, args, callback: Dynamic)`.
-- **Uncaught Python errors inside the game.** An exception that escapes a
-  callback reaches the game's error handler, which on Dead Cells can hang
-  rather than exit. A deliberate policy (log and continue, or write a crash
-  report and exit) is needed. `safe=True` covers hooks only.
-- **More bytecode patch kinds.** [Bytecode patches](./bytecode-patches.md) replace
-  whole functions. Add op-level kinds (insert/replace a few ops, match an
-  instruction pattern), new-function patches, and a path that patches bytecode
-  already in memory (the first launch currently re-serialises the whole file, about
-  16 s for Dead Cells). Add the pre-launch step's report to the REPL (`patches`).
-- **Profiler stability.** Starting then stopping `hlmod.profile_start`/`profile_end`
-  from the in-game console crashed the process (a segfault inside the profiler
-  call); needs a repro and a fix.
-- **x86-64-only native hooks** and macOS remain as in
-  [Known issues](./known-issues.md).
+## 3. `dcmod` gaps
 
-## 5. Framework (`modcore`, `heaps`)
+- **Events.** Hero attack/dash/jump have no single-call hook point (poll `hero_update`).
+- **Weapons.** `clone_weapon` does not re-link paired weapons (22 weapons: off-hand halves,
+  legendary forms; clone the partner and override `commonProps`). `FlyingSword` has a
+  weapon row but no entry in `weapon_classes.json`.
+- **Debug commands.** `game <seed>` does not work (it needs a non-null `options.debug`, which
+  dcmod deliberately leaves null). Runs using them can still unlock achievements and send run
+  stats; the game has no cheat flag, so a dcmod-side marker would be needed.
+- **Options widgets.** No free text or number typing (the game has no such options widget);
+  `addRadioWidget`/`addRadioLangWidget` single-choice rows and keybind rows are not exposed.
+- **Saves.** Mod slot data does not follow Steam Cloud (dcmod warns once). A design exists in
+  `reports/cloud-sync-design.md` (opt-in `saves.sync(...)`, one bundle per slot written through
+  the game's own `File.saveBytes`); it is not implemented.
+- **`hscript`.** The game's mod layer is Workshop-only and exposes a hard whitelist to scripts.
+  `reports/hscript-exposure.md` recommends a `dcmod.scripts` MVP (expose registry plus the
+  `exposeTypesAndFunctions` hook plus a `load_dir` helper); not implemented.
+- **`hxbit`.** Not hookable from hlmod yet; `reports/hxbit-hooking.md` recommends serializer
+  events (`begin/endSave`, `begin/endLoad`) first. Not implemented.
+- **`dcmod.console`.** `addCommand` could now take native callbacks through
+  `make_dynamic_callback`; our dispatch hook still covers everything it needs.
+- **Cleanup after the `ref` work.** Remove the `Data.loadFrom`/`Save.delete` workarounds once
+  verified live.
+- **Builds.** Two seeded build hashes are unverified; add more builds via `dcmod/builds.py`.
+- **Interplay with the game's own mod layer** (`tool.mod.ModManager`, `CDBManager`): see the
+  hscript report; nothing beyond the reload hook is implemented.
 
-- **`safe` as the default for decorating hooks?** It is opt-in today. Worth
-  deciding whether prefix/postfix hooks should default to it.
-- **`heaps.transform`** only sees `getBytes`/`getText`; resources streamed
-  through `readBytes`/`open` bypass it. The overlay also cannot add a resource
-  that exists only as a loose file for directory listings.
-- **`heaps.cdb`:** schema-aware validation and dangling-reference checks, a
-  field-removal operation in patch documents, sub-sheet merge semantics, and
-  custom types.
-- **`heaps.pak`:** entries over 2 GB are only partly supported; no atlas or
-  colorswap tooling (DCCM has both).
-- **`modcore.scheduler`:** a pause-aware default clock for games that pause.
-- **Stubs and discoverability.** Many parameters are typed as opaque
-  (`_T83 | None`). Generating readable names for these, plus a search command
-  (`hlmod-sdk find <name>` over functions, types and strings) and generated
-  docs for the game's classes, would replace today's "decompile it with
-  crashlink" step.
-- **`hlmod-sdk`:** fold `tools/res.py` in; `new` templates for a weapon mod and
-  a data-only mod; packaging a mod with its assets and dependencies.
-- **Distribution:** a registry or Workshop path, mod version constraints
-  between dependencies, and update checks.
+## 4. Native layer (`hlmod-hl`)
+
+- **More patch kinds.** Patching several functions from one `.hlpatch`, adding new functions,
+  and applying patches to bytecode already in memory (the first launch re-serialises the whole
+  file, about 16 s for Dead Cells; later launches use the cache). The pre-launch report is not in the REPL.
+- **Python subclass overrides** still cannot receive stack-backed references.
+- **Uncaught-error follow-ups.** A policy for the game's own exceptions passing back through
+  `call_original`; a Dead Cells-specific mitigation for `ErrorHandler`; the default 10 s watchdog may
+  be too short for the game's error upload.
+- **ASAN/valgrind** were not available when the profiler and thread fixes were made; run the
+  native suites under them when possible.
+
+## 5. Framework (`modcore`, `heaps`, SDK)
+
+- **`heaps`.** `loadBitmap`/`watch` forward to the original entry; transforms are skipped above
+  `max_transform_size`; `heaps.replace` files are not listed in directories. Atlas text formats are not
+  implemented (the game's atlases are a binary `BATL` index). Five colorswap palette PNGs
+  (three `ShopMimic`, two `behemoth`) are not byte-exact (identical pixels).
+- **`heaps.cdb`.** `diff` ignores column-structure changes; set ops need the column to exist;
+  types 12 and 15 are not inspected; the custom-type storage format is unconfirmed against a real
+  file (the real data has no custom types); a mod deleting or re-adding a whole line is not
+  reported against earlier edits.
+- **Mod versions.** Constraints are not re-checked on runtime `load_mod` calls; the `hlmod` version
+  string is `0.0.1a`, so `hlmod>=0.0.1` fails (write `hlmod>=0.0.1a`).
+- **Stubs.** Array element types are not in the bytecode (`ArrayObj` stays untyped); editor
+  hover with the long `Anon_...` names is unchecked.
+- **SDK.** No remote registry or Workshop path, no update checks (explicitly out of scope so far).
+- **Tests.** No automated live-game smoke test (deliberately skipped: it needs Steam).
