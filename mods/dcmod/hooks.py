@@ -10,7 +10,8 @@ from . import builds, console, debug, events, globals, lang, menu, saves, weapon
 from .settings import settings
 from .util import log
 
-_SAVE_FILE = re.compile(r"user_(\d+)\.dat$")
+# Anchored: `MSave/user_0.dat` (a multiplayer mod's file) must not look like slot 0.
+_SAVE_FILE = re.compile(r"^(?:save/)?user_(\d+)\.dat$")
 
 
 @hook("ui.$Console.__constructor__", optional=True, safe=True)
@@ -215,7 +216,7 @@ def hook_file_delete(context: HookContext[[Any], None], name: Any) -> None:
     # `Save.delete(slot)` takes a nullable slot, which Python cannot receive;
     # every slot deletion ends here with the file name `user_<slot>.dat`.
     context.call_next(name)
-    match = _SAVE_FILE.search(str(name))
+    match = _SAVE_FILE.match(str(name))
     if match:
         slot = int(match.group(1))
         saves.delete_slot(slot)

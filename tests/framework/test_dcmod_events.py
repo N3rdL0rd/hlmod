@@ -53,3 +53,15 @@ class EventContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SaveFileNameTests(unittest.TestCase):
+    def test_only_plain_slot_files_match(self):
+        import re
+        source = (Path(__file__).resolve().parents[2] / "mods" / "dcmod" / "hooks.py").read_text()
+        pattern = re.search(r'_SAVE_FILE = re\.compile\(r"(.+)"\)', source).group(1)
+        regex = re.compile(pattern)
+        self.assertEqual(regex.match("user_3.dat").group(1), "3")
+        self.assertIsNotNone(regex.match("save/user_3.dat"))
+        self.assertIsNone(regex.match("MSave/user_0.dat"))
+        self.assertIsNone(regex.match("backup_user_1.dat"))
