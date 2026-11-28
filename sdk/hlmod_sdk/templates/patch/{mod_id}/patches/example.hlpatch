@@ -1,0 +1,27 @@
+# Dead Cells: a longer darkness timer (replace mode: the body is the whole function).
+id:       {mod_id}.example
+target:   en.Hero.get_darknessCounterMax
+expect:   sha1:de3cabf64e3485a2a935cba4b6a4b22081b9314c
+requires: optional
+note:     Darkness lasts twice as long (30.0 -> 60.0)
+---
+.ops
+    Int reg2, 12
+    ToSFloat reg1, reg2
+    Float reg3, 60.0
+    Mul reg1, reg1, reg3
+    Ret reg1
+
+# Edit mode states only what it changes, so a game update that touches other ops
+# of the function does not turn it off. A file holds ONE patch: to use this one,
+# replace everything above with it (keep a distinct id), then run
+# `hlpatch.py check` to get the `expect-ops` line to add.
+#
+#   id:         {mod_id}.example
+#   target:     en.Hero.get_darknessCounterMax
+#   mode:       edit
+#   requires:   optional
+#   # expect-ops: [sha1:...]   # added by `hlpatch.py check`
+#   ---
+#   match: Float $r, 30.0
+#   replace operand 1 with 60.0

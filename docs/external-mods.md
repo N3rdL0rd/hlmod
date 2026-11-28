@@ -89,6 +89,28 @@ python3 tools/dev.py game.hl --mods /path/to/install/mods --extra-mods /path/to/
 
 `--mods` defaults to `./mods` and sets the primary directory - equivalent to `HLMOD_MODS_DIR`. `--extra-mods` is repeatable (pass it more than once for more than one directory) and gets merged with any `HLMOD_EXTRA_MODS` already present in the environment before being re-exported to the `hl` child process. The file watcher tracks all of them, primary and extra alike, so editing a `.py` file in an external project directory triggers the same hot reload as editing one inside `mods/` directly. See [Dev loop](./dev-loop.md) for how the watch-and-reload cycle itself works.
 
+## Shipping the project: `hlmod-sdk pack`
+
+When the project is ready to hand to someone else, package it instead of telling them which files to copy:
+
+```sh
+hlmod-sdk new super_mod --template weapon      # a project that is already laid out for packing
+hlmod-sdk pack ~/projects/super_mod            # -> super_mod-0.1.0.hlmod.zip
+hlmod-sdk install-mod super_mod-0.1.0.hlmod.zip --install deadcells
+```
+
+`pack` validates `MOD_INFO` (id matches the module name, version, dependency specifiers), the layout (no `__pycache__`,
+`.pyc` or editor files, no symlinks) and any `patches/*.hlpatch`, then writes a plain zip with a generated
+`hlmod-mod.json` manifest (id, version, dependencies, file hashes). A mod is either `<id>.py` or an `<id>/` package;
+a package may carry `patches/` and `assets/` (and, with `--pak`, a `res.pak` built from `assets/`), a single file
+cannot. `install-mod` puts it into the install's `mods/` directory only after checking the hashes and resolving
+dependencies the way the loader will. It never writes outside `mods/<id>` and `mods/<id>.py`, and records what it
+installed so `hlmod-sdk list-mods` and `hlmod-sdk remove-mod <id>` can undo it. Everything is in
+[hlmod-sdk](./hlmod-sdk.md); there is no online registry, the archive is the unit of distribution.
+
+An installed copy and an `HLMOD_EXTRA_MODS` copy of the same mod are two definitions of one id (see below): use one or the
+other while developing.
+
 ## Gotchas
 
 - A mod ID collision across directories is a hard startup failure (`ValueError`), not a warning or a silent override.

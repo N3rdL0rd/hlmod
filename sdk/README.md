@@ -50,3 +50,19 @@ directory (so editor intellisense for `stubs`/`modcore`/`hlmod` works from
 the new project directory without copying anything into the game's own
 `mods/` folder), a starter mod file, and a README explaining how to load it
 via `HLMOD_EXTRA_MODS` without touching the game's install at all.
+
+`--template` picks the starting point: `basic` (default), `weapon`, `data`,
+`menu`, `patch` or `hook` (Dead Cells examples built on `dcmod`).
+
+Package a project and install it into a registered game:
+
+```sh
+hlmod-sdk pack ~/projects/my_mod            # -> my_mod-0.1.0.hlmod.zip
+hlmod-sdk install-mod my_mod-0.1.0.hlmod.zip --install /path/to/game
+hlmod-sdk list-mods
+hlmod-sdk remove-mod my_mod
+```
+
+`pack` validates `MOD_INFO`, dependencies and patches and writes a manifest with
+file hashes; `install-mod` checks hashes and dependencies and only writes
+`mods/<id>`. See the `hlmod-sdk` docs page for details.

@@ -67,6 +67,15 @@ exec "$HLMOD_DIR/hl.bin" "$@"
 
 On Windows it's `run_hlmod.bat` instead, setting `PYTHONHOME`/`PYTHONPATH` to the `hlmod\` directory and execing `hl.exe`. Either way, the point of the launch script is the same: the embedded CPython needs `PYTHONHOME`/`PYTHONPATH` pointed at the bundled interpreter directory rather than whatever Python happens to be on your system path, and it needs the process's working directory to be the game root so relative bytecode/asset lookups behave the way the base game expects. Run the script instead of `hl`/`hl.exe` directly and both of those are handled for you.
 
+## Installing mods
+
+hlmod itself and the mods that run on it are installed separately. Once hlmod is in a game directory and registered (the GUI and
+`hlmod-sdk install` register it), a packed mod (`<id>-<version>.hlmod.zip`, made with `hlmod-sdk pack`) is
+installed with `hlmod-sdk install-mod <archive>`, which checks the archive's hashes and the mod's dependencies against
+what is already in `mods/` and only writes `mods/<id>`; `hlmod-sdk list-mods` and `hlmod-sdk remove-mod <id>` manage them
+afterwards. Installing by hand is just unzipping into `mods/` and works too, with none of those checks. See
+[hlmod-sdk](./hlmod-sdk.md#hlmod-sdk-install-mod-list-mods-remove-mod).
+
 ## Installing by hand (no GUI)
 
 If you don't want to run the Qt installer at all - CI environment, headless box, or just a preference for doing it yourself - the whole thing reduces to: unzip a `hlmod-hl-nightly-python3.13-<BuildType>.zip` build (grab one from the [Releases](https://github.com/N3rdL0rd/hlmod/releases) page or a nightly workflow run) into a `hlmod/` subdirectory of your game, then run `hl`/`hl.exe` with your working directory set to the game's root so it picks up the main bytecode automatically.

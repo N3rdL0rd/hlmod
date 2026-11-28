@@ -1,7 +1,7 @@
 [project]
 name = "hlmod-sdk"
-version = "0.1.0"
-description = "Install hlmod, discover registered installs, scaffold mod projects, and search a game's bytecode for what to hook."
+version = "0.2.0"
+description = "Install hlmod, discover registered installs, scaffold mod projects, search a game's bytecode for what to hook, and pack and install mods."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -17,3 +17,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["hlmod_sdk"]
+
+# The runtime embeds mod_sorter.py in the native binary, so installs have no copy: ship it with the
+# SDK, where `hlmod_sdk._tools` finds it when it is not running from a hlmod checkout.
+[tool.hatch.build.targets.wheel.force-include]
+"../hlmod-hl/python/mod_sorter.py" = "hlmod_sdk/_vendor/mod_sorter.py"
