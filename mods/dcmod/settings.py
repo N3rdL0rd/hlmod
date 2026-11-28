@@ -105,6 +105,20 @@ class Settings:
     mirror_logs_to_console = _Setting(False, "Mirror the `hlmod.*` loggers (`modcore.get_logger()`) "
                                       "into the in-game debug console.")
 
+    run_workshop_scripts = _Setting(False, "Let Steam Workshop mods run hlmod scripts (`hlmod/*.hx` in the mod "
+                                    "folder). WARNING: those are third-party scripts. Enabling this lets every "
+                                    "enabled Workshop mod that ships one run code on every game event, with full "
+                                    "access to the live game objects it receives, for the whole session and not "
+                                    "only while a level is generated. hlmod does not sandbox them. Only enable it "
+                                    "if you trust every Workshop mod you have subscribed to. Read at startup.")
+    workshop_script_mods = _Setting("", "Optional allow-list for `run_workshop_scripts`: Workshop mod ids "
+                                    "(the folder names under the Workshop content directory), comma separated. "
+                                    "Empty means every enabled Workshop mod. Edit `hlmod.toml`.")
+    workshop_script_dirs = _Setting("", "Local mod directories (each containing an `hlmod/` folder) to run "
+                                    "scripts from without the Workshop, separated by `:` (`;` on Windows). "
+                                    "Used only with `run_workshop_scripts`; the environment variable "
+                                    "`HLMOD_WORKSHOP_DIRS` adds to it. Edit `hlmod.toml`.")
+
     def __init__(self) -> None:
         # An explicit name, not the implicit `current_mod()` one, so importing
         # this module from the REPL or a test resolves the same table.

@@ -78,6 +78,8 @@ FR: dict[str, str] = {
     "DCMOD_SETTING_GAME_DEBUG_COMMANDS_DOC": "Ajoute les commandes de debug du jeu à la console (`goto`, `gold`, `cells`, `tiers`, ...). Elles modifient les parties et les sauvegardes ; l'envoi des scores est bloqué tant que ce réglage est actif. Lu au démarrage.",
     "DCMOD_SETTING_MIRROR_LOGS_TO_CONSOLE": "Copier les journaux dans la console",
     "DCMOD_SETTING_MIRROR_LOGS_TO_CONSOLE_DOC": "Copie les journaux `hlmod.*` dans la console de debug du jeu.",
+    "DCMOD_SETTING_RUN_WORKSHOP_SCRIPTS": "Scripts hlmod des mods Workshop",
+    "DCMOD_SETTING_RUN_WORKSHOP_SCRIPTS_DOC": "Laisse les mods du Steam Workshop exécuter des scripts hlmod (`hlmod/*.hx` dans le dossier du mod). ATTENTION : ce sont des scripts tiers. Activer ce réglage permet à chaque mod Workshop activé qui en fournit un d'exécuter du code à chaque événement du jeu, avec un accès complet aux objets du jeu qu'il reçoit, pendant toute la session et pas seulement à la génération d'un niveau. hlmod ne les isole pas. N'activez ce réglage que si vous faites confiance à tous les mods Workshop auxquels vous êtes abonné. Lu au démarrage.",
     "KEY_UNBOUND": "non assignée",
     "KEY_CODE": "Touche {code}",
     "KEY_PAD_BUTTON": "Bouton {code}",
