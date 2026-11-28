@@ -84,5 +84,23 @@ class ResolveTests(unittest.TestCase):
         self.assertIn("failed", results.values())
 
 
+class CrashlinkVersionTests(unittest.TestCase):
+    def test_packaged_copy_is_keyed_on_its_source(self):
+        import tempfile
+        import types
+
+        from modcore._patches import _crashlink_version
+
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "crashlink"
+            package.mkdir()
+            (package / "core.py").write_text("A = 1\n")
+            module = types.SimpleNamespace(__file__=str(package / "__init__.py"))
+            first = _crashlink_version(module)
+            self.assertEqual(first, _crashlink_version(module))
+            (package / "core.py").write_text("A = 2\n")
+            self.assertNotEqual(first, _crashlink_version(module))
+
+
 if __name__ == "__main__":
     unittest.main()

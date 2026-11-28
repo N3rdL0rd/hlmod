@@ -17,6 +17,7 @@ The C launcher calls `prepare()` once, before any mod is imported.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 import time
@@ -97,7 +98,20 @@ def _crashlink_version(crashlink) -> str:
                 return ref
             except OSError:
                 pass
-    return str(getattr(crashlink, "__version__", "unknown"))
+    declared = getattr(crashlink, "__version__", None)
+    if declared:
+        return str(declared)
+    # A packaged copy (no .git, no declared version): key on the code that
+    # parses, edits and serialises bytecode, so upgrading it invalidates the
+    # patched-bytecode cache instead of silently reusing stale output.
+    package = Path(crashlink.__file__).resolve().parent
+    digest = hashlib.sha1()
+    for name in ("core.py", "asm.py", "opcodes.py", "errors.py", "globals.py"):
+        try:
+            digest.update((package / name).read_bytes())
+        except OSError:
+            digest.update(name.encode())
+    return "src-" + digest.hexdigest()[:16]
 
 
 def _fail_text(result: PatchResult) -> str:
