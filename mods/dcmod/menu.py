@@ -9,8 +9,11 @@
         page.button("Reset stats", reset_stats)
         page.separator("Advanced")
         page.label("Changes apply on the next run.")
+        page.slider("Volume", lambda: cfg["volume"], lambda v: cfg.__setitem__("volume", v), 0, 100, step=5)
+        page.choice("Mode", ["easy", "hard"], lambda: cfg["mode"], lambda v: cfg.__setitem__("mode", v))
+        page.color("Tint", lambda: cfg["tint"], lambda rgb: cfg.__setitem__("tint", rgb))
 
-    menu.settings_page("My Mod", my_settings)     # every bool setting of an object, as toggles
+    menu.settings_page("My Mod", my_settings)     # a native row per setting (see settings_page)
     menu.pause_button("My Mod: hello", say_hello) # a button in the pause menu
 
 `Options > Mods` lists every page; choosing one opens it, and Back returns to
@@ -22,8 +25,9 @@ Text goes through the
 `dcmod.lang` machinery: every label, description and page title takes a plain
 `str` (shown as given) or `lang.key("MY_KEY", default="English text")`, which
 is looked up in the current language each time the page is built (pages are
-rebuilt whenever they open). There are no sliders: the game's
-slider widget takes more arguments than hlmod can pass in one call.
+rebuilt whenever they open). Sliders, choices and colours are the game's own
+widgets (`addSliderWidget`, `addListWidget`, `addHSVColorWidget`); there is no
+free-text or number-typing widget in the game's options, so none is offered.
 """
 from __future__ import annotations
 
@@ -77,6 +81,32 @@ def _simple_row(options: Any, label: lang.Text, description: lang.Text | None, c
 
 # -- pages --------------------------------------------------------------------
 
+def _number(value: float, integer: bool) -> float | int:
+    """A slider value cleaned of float noise (`0.30000000000000004`) for the mod."""
+    value = round(value, 10)
+    return int(round(value)) if integer else value
+
+
+def _choice_entries(options: Any) -> list[tuple[Any, lang.Text]]:
+    """`(value, label)` pairs from a dict, a list of pairs, or a list of plain values."""
+    if isinstance(options, dict):
+        return list(options.items())
+    return [tuple(entry) if isinstance(entry, tuple) and len(entry) == 2 else (entry, str(entry))
+            for entry in options]
+
+
+def _text_array(options: Any, texts: list[str]) -> Any:
+    """A Haxe `Array<String>` (`hl.types.ArrayObj`) holding `texts`.
+
+    The stubs have no constructor for `ArrayObj`, so an empty one is made by
+    copying the options screen's own widget array and truncating the copy."""
+    array = options.widgets.copy()
+    array.resize(0)
+    for text in texts:
+        array.pushDyn(text)
+    return array
+
+
 class PageBuilder:
     """Passed to a page function; each call adds a row, in order."""
 
@@ -107,12 +137,115 @@ class PageBuilder:
 
     def label(self, text: lang.Text) -> None:
         """A line of plain, unselectable text."""
+        self._text_line(text)
+
+    def _text_line(self, text: lang.Text) -> None:
         from stubs import Assets
         line = Assets.makeText(lang.render(text), None, True, self._flow)
         line.set_maxWidth(self._options.mainFlow.maxWidth * 0.8)
         # Rows are inset by the game's own widget layout; plain text has no such
         # inset and would sit against the screen edge, so match the row inset.
         self._flow.getProperties(line).paddingLeft = int(self._options.get_pixelScale() * 64)
+
+    def slider(self, label: lang.Text, get: Callable[[], float], set: Callable[[float], None],
+               minimum: float, maximum: float, *, step: float | None = None, integer: bool | None = None,
+               percent: bool = False, show_value: bool = True, description: lang.Text | None = None) -> None:
+        """The game's own slider (`addSliderWidget`) over `minimum`..`maximum`.
+
+        `get()` is read now; `set(value)` runs whenever the player moves the
+        slider (mouse drag, or left/right on keyboard and gamepad), with a
+        value inside the range snapped to `step` (default: 1 for integer
+        ranges, a twentieth of the range otherwise). `integer` (default: true
+        when `minimum`, `maximum` and `step` are all ints) hands `set` an `int`.
+        The game snaps in multiples of `step` counted from 0, so pick a `step`
+        that divides `minimum`. The label shows the value after it: as a
+        percentage when `percent` (meant for 0..1 ranges: 0.5 reads "50%"),
+        else the number itself unless `show_value=False`. The widget has no
+        subtitle of its own; `description` is added as a line of text under it."""
+        if not maximum > minimum:
+            raise ValueError(f"slider {label!r}: maximum must be above minimum")
+        if integer is None:
+            integer = all(type(n) is int for n in (minimum, maximum, step if step is not None else 1))
+        if step is None:
+            step = 1 if integer else (maximum - minimum) / 20
+        if not step > 0:
+            raise ValueError(f"slider {label!r}: step must be positive")
+        label = lang.render(label)
+        current = _guarded(self._owner, label, get, minimum)()
+        try:
+            current = min(max(float(current), minimum), maximum)
+        except (TypeError, ValueError):
+            current = minimum
+        write = _guarded(self._owner, label, set)
+
+        def moved(value: float) -> None:
+            write(_number(min(max(value, minimum), maximum), integer))
+
+        # step, show-percent, show-value, min, max, button sprite prefix, extra left padding
+        # are the widget's by-reference optionals; plain values are boxed for them.
+        self._options.addSliderWidget(label, moved, float(current), float(step), self._flow, bool(percent),
+                                      bool(show_value) and not percent, float(minimum), float(maximum),
+                                      "sliderButton", 0)
+        if description:
+            self._text_line(description)
+
+    def choice(self, label: lang.Text, options: Any, get: Callable[[], Any], set: Callable[[Any], None], *,
+               description: lang.Text | None = None) -> None:
+        """The game's arrow selector (`addListWidget`, as used for control icons or fonts).
+
+        `options` is a list of values, a list of `(value, label)` pairs, or a
+        dict `{value: label}` (labels may be `lang.key`s; plain values are
+        shown with `str`). `get()` returns the current value (the first
+        entry shows if it is not among the options); `set(value)` is called
+        with the option's value when the player picks another."""
+        entries = _choice_entries(options)
+        if not entries:
+            raise ValueError(f"choice {label!r}: no options")
+        label, description = lang.render(label), lang.render(description)
+        values = [value for value, _ in entries]
+        current = _guarded(self._owner, label, get)()
+        index = values.index(current) if current in values else 0
+        write = _guarded(self._owner, label, set)
+
+        def picked(chosen: int) -> None:
+            if 0 <= chosen < len(values):
+                write(values[chosen])
+
+        texts = _text_array(self._options, [lang.render(text) for _, text in entries])
+        # text offset 5: what the game uses for these rows (as for its simple widgets)
+        self._options.addListWidget(label, description, picked, index, len(values), texts, 5, self._flow)
+
+    def color(self, label: lang.Text, get: Callable[[], int], set: Callable[[int], None], *,
+              description: lang.Text | None = None,
+              enabled: tuple[Callable[[], bool], Callable[[bool], None]] | None = None) -> None:
+        """The game's colour row (`addHSVColorWidget`): hue, saturation and value sliders.
+
+        `get()` is the current colour as `0xRRGGBB`; `set(rgb)` runs as the
+        sliders move. The game's row starts with an on/off checkbox that shows
+        or hides the sliders (it is how the game's own accessibility colours
+        work). Pass `enabled=(get_enabled, set_enabled)` to make it a real
+        setting; without it the checkbox is always on and the sliders always
+        shown."""
+        label, description = lang.render(label), lang.render(description)
+        current = _guarded(self._owner, label, get, 0xFFFFFF)()
+        write = _guarded(self._owner, label, set)
+        if enabled is None:
+            shown = {"on": True}
+        else:
+            shown = {"on": bool(_guarded(self._owner, label, enabled[0], True)())}
+        write_enabled = _guarded(self._owner, label, enabled[1]) if enabled is not None else None
+
+        def toggled() -> bool:
+            if write_enabled is not None:
+                shown["on"] = not shown["on"]
+                write_enabled(shown["on"])
+            return shown["on"]
+
+        def changed(rgb: int) -> None:
+            write(rgb & 0xFFFFFF)
+
+        self._options.addHSVColorWidget(label, description, toggled, shown["on"], changed,
+                                        int(current) & 0xFFFFFF, self._flow)
 
     def separator(self, title: lang.Text = "") -> None:
         """A heading (or just a gap when `title` is empty)."""
@@ -159,39 +292,72 @@ def add_page(title: lang.Text, build: Callable[[PageBuilder], None], *, descript
     return Registration(remove)
 
 
-def _is_setting(value: Any) -> bool:
-    return type(getattr(value, "default", None)) is bool and isinstance(getattr(value, "doc", None), (str, lang.LazyText))
+def _setting_row(value: Any) -> str | None:
+    """Which row a setting object gets, or None when it has no widget.
+
+    A setting is anything with a `default` and a `doc` (str or `lang.key`):
+    `choices` -> a selector; bool -> a toggle; an int with `color=True` -> the
+    colour row; an int/float with `minimum` and `maximum` -> a slider."""
+    default = getattr(value, "default", None)
+    if not isinstance(getattr(value, "doc", None), (str, lang.LazyText)) or default is None:
+        return None
+    if getattr(value, "choices", None):
+        return "choice"
+    if type(default) is bool:
+        return "toggle"
+    if type(default) is int and getattr(value, "color", False):
+        return "color"
+    if type(default) in (int, float) and getattr(value, "minimum", None) is not None \
+            and getattr(value, "maximum", None) is not None:
+        return "slider"
+    return None
 
 
 def settings_page(title: lang.Text, settings: Any, *, exclude: tuple[str, ...] = (),
                   description: lang.Text | None = None, key_prefix: str | None = None) -> Registration:
-    """A page with one toggle per boolean setting of `settings`, an object built
+    """A page with one native row per setting of `settings`, an object built
     like `dcmod.settings.Settings` (class attributes with a `default` and a
-    `doc`). Labels come from the attribute names ("remove_news" shows as
-    "Remove news"), descriptions from `.doc`, state reads/writes go straight to
-    the attribute. Settings that are not booleans, and names in `exclude`, are
-    left out (the game offers no text or number input widget).
+    `doc`, plus optional metadata). The row follows the setting:
+
+    * `choices=` (values, `(value, label)` pairs or a dict): an arrow selector;
+    * a `bool`: a toggle;
+    * an `int` with `color=True`: the colour row (value `0xRRGGBB`);
+    * an `int`/`float` with `minimum=` and `maximum=` (and optionally `step=`): a slider.
+
+    Anything else (free text, unbounded numbers: the game has no widget to type
+    them) and names in `exclude` are left out. Labels come from the attribute
+    names ("remove_news" shows as "Remove news"), descriptions from `.doc`, state
+    reads/writes go straight to the attribute.
 
     With `key_prefix="MYMOD_SETTING_"` every label is `lang.key("MYMOD_SETTING_REMOVE_NEWS",
     default="Remove news")` and every description `lang.key("MYMOD_SETTING_REMOVE_NEWS_DOC",
     default=<.doc>)` (the attribute name upper-cased), so translators can supply
     both; without it the texts are the plain English ones. A `.doc` that is
     itself a `lang.key(...)` is used as it is."""
-    names = [name for name, value in vars(type(settings)).items()
-             if name not in exclude and _is_setting(value)]
+    rows = {name: kind for name, value in vars(type(settings)).items()
+            if name not in exclude and (kind := _setting_row(value))}
 
     def build(page: PageBuilder) -> None:
-        for name in names:
+        for name, kind in rows.items():
+            setting = vars(type(settings))[name]
             label: lang.Text = name.replace("_", " ").capitalize()
-            doc: lang.Text = vars(type(settings))[name].doc
+            doc: lang.Text = setting.doc
             if key_prefix is not None:
                 label = lang.key(key_prefix + name.upper(), label)
                 if isinstance(doc, str):
                     doc = lang.key(key_prefix + name.upper() + "_DOC", doc)
-            page.toggle(label,
-                        lambda name=name: getattr(settings, name),
-                        lambda on, name=name: setattr(settings, name, on),
-                        description=doc)
+            read = lambda name=name: getattr(settings, name)
+            write = lambda value, name=name: setattr(settings, name, value)
+            if kind == "toggle":
+                page.toggle(label, read, write, description=doc)
+            elif kind == "choice":
+                page.choice(label, setting.choices, read, write, description=doc)
+            elif kind == "color":
+                page.color(label, read, write, description=doc)
+            else:
+                page.slider(label, read, write, setting.minimum, setting.maximum,
+                            step=getattr(setting, "step", None), integer=type(setting.default) is int,
+                            description=doc)
 
     return add_page(title, build, description=description)
 
@@ -238,6 +404,28 @@ def toggle(label: lang.Text, get: Callable[[], bool], set: Callable[[bool], None
            description: lang.Text | None = None) -> Registration:
     """An on/off row on the calling mod's page."""
     return _loose_row("toggle", ((label, get, set), {"description": description}))
+
+
+def slider(label: lang.Text, get: Callable[[], float], set: Callable[[float], None], minimum: float,
+           maximum: float, *, step: float | None = None, integer: bool | None = None, percent: bool = False,
+           show_value: bool = True, description: lang.Text | None = None) -> Registration:
+    """A slider row on the calling mod's page; see `PageBuilder.slider`."""
+    return _loose_row("slider", ((label, get, set, minimum, maximum),
+                                 {"step": step, "integer": integer, "percent": percent,
+                                  "show_value": show_value, "description": description}))
+
+
+def choice(label: lang.Text, options: Any, get: Callable[[], Any], set: Callable[[Any], None], *,
+           description: lang.Text | None = None) -> Registration:
+    """An arrow-selector row on the calling mod's page; see `PageBuilder.choice`."""
+    return _loose_row("choice", ((label, options, get, set), {"description": description}))
+
+
+def color(label: lang.Text, get: Callable[[], int], set: Callable[[int], None], *,
+          description: lang.Text | None = None,
+          enabled: tuple[Callable[[], bool], Callable[[bool], None]] | None = None) -> Registration:
+    """A colour row on the calling mod's page; see `PageBuilder.color`."""
+    return _loose_row("color", ((label, get, set), {"description": description, "enabled": enabled}))
 
 
 def _page_for(section: Any) -> Page | None:

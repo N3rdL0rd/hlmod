@@ -14,24 +14,31 @@ somewhere much less obvious.
 from __future__ import annotations
 
 import logging
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 from modcore import config
 
 _log = logging.getLogger("dcmod.settings")
 
-T = TypeVar("T", bool, int, str)
+T = TypeVar("T", bool, int, float, str)
 
 
 class _Setting(Generic[T]):
     """One typed key in dcmod's config table, resolved live on every read."""
 
-    __slots__ = ("_key", "_default", "_doc", "_complained")
+    __slots__ = ("_key", "_default", "_doc", "_complained", "minimum", "maximum", "step", "choices", "color")
 
-    def __init__(self, default: T, doc: str) -> None:
+    def __init__(self, default: T, doc: str, *, minimum: float | None = None, maximum: float | None = None,
+                 step: float | None = None, choices: Any = None, color: bool = False) -> None:
+        """`minimum`/`maximum` (and `step`) give a number a slider on the settings
+        page; `choices` (values, `(value, label)` pairs or a dict) a selector;
+        `color=True` marks an int as a `0xRRGGBB` colour. Without any of them a
+        non-boolean has no widget (the game cannot type text or numbers)."""
         self._default = default
         self._doc = doc
         self._complained = False
+        self.minimum, self.maximum, self.step = minimum, maximum, step
+        self.choices, self.color = choices, color
 
     def __set_name__(self, owner: type, name: str) -> None:
         self._key = name
@@ -51,6 +58,8 @@ class _Setting(Generic[T]):
         value = instance.section.get(self._key, self._default)
         # `type(...) is not` rather than isinstance: bool is a subclass of int,
         # so `remove_news = 1` would otherwise pass as a boolean.
+        if type(self._default) is float and type(value) is int:
+            return float(value)
         if type(value) is not type(self._default):
             if not self._complained:
                 self._complained = True
@@ -74,7 +83,7 @@ class Settings:
                                  "`res.pak` and cannot start. Turn it on only for that build.")
     ingame_logs = _Setting(True, "Mirror dcmod and other mods' `log()` output into the "
                            "in-game debug console.")
-    log_color = _Setting(0xFFFFFF, "Default color for mods' debug messages.")
+    log_color = _Setting(0xFFFFFF, "Default color for mods' debug messages.", color=True)
     custom_build_text = _Setting(True, "Append `globals.BUILD_TEXT` to the build string on "
                                  "the main menu.")
     remove_news = _Setting(True, "Remove the update logo and the advertisement in the top "
