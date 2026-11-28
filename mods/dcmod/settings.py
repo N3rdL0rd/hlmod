@@ -86,8 +86,9 @@ class Settings:
                                  "`tools.PakUtils.getPakStampHash`. Off by default: the fixed value "
                                  "belongs to one game build, and on any other the game rejects its own "
                                  "`res.pak` and cannot start. Turn it on only for that build.")
-    ingame_logs = _Setting(True, "Mirror dcmod and other mods' `log()` output into the "
-                           "in-game debug console.")
+    ingame_logs = _Setting(False, "Show dcmod and other mods' `log()` output in the in-game debug console "
+                           "(it pops up at the bottom of the screen for a few seconds). Off by default for a clean screen; "
+                           "the messages are still written to the terminal and the log files.")
     log_color = _Setting(0xFFFFFF, "Default color for mods' debug messages.", color=True)
     custom_build_text = _Setting(True, "Append `globals.BUILD_TEXT` to the build string on "
                                  "the main menu.")
