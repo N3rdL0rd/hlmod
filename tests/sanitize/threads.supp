@@ -1,0 +1,116 @@
+# Helgrind/DRD suppressions for tests/sanitize/threads.py. Every entry was checked by reading the code (see README).
+
+# profiler: the SIGPROF handler copies the interrupted thread's ucontext into shared_context; the sampler thread reads it after sem_wait. The happens-before edge sampler -> tgkill() -> handler runs through the kernel (signal delivery), which helgrind/drd cannot see.
+{
+   Helgrind-sigprof-handler
+   Helgrind:Race
+   fun:memmove
+   fun:sigprof_handler
+}
+# uncaught: g_lock is a hand-written atomic (acquire/release) spinlock, invisible to helgrind/drd; the watchdog thread only reads g_armed under it and never touches HL or Python state.
+{
+   Helgrind-uncaught-lock
+   Helgrind:Race
+   fun:lock
+   fun:watchdog_main
+}
+# uncaught: g_lock is a hand-written atomic (acquire/release) spinlock, invisible to helgrind/drd; the watchdog thread only reads g_armed under it and never touches HL or Python state.
+{
+   Helgrind-uncaught-unlock
+   Helgrind:Race
+   fun:unlock
+   fun:watchdog_main
+}
+# uncaught: g_lock is a hand-written atomic (acquire/release) spinlock, invisible to helgrind/drd; the watchdog thread only reads g_armed under it and never touches HL or Python state.
+{
+   Helgrind-uncaught-watchdog_main
+   Helgrind:Race
+   fun:watchdog_main
+}
+# profiler: the record list is written only by the sampler thread; the session owner reads/frees it after seeing loop_running drop (volatile flag + PROF_BARRIER pair), a handoff helgrind/drd do not model (the sampler is never pthread_join-ed).
+{
+   Helgrind-profiler-read_profile_data
+   Helgrind:Race
+   fun:read_profile_data
+}
+# profiler: the record list is written only by the sampler thread; the session owner reads/frees it after seeing loop_running drop (volatile flag + PROF_BARRIER pair), a handoff helgrind/drd do not model (the sampler is never pthread_join-ed).
+{
+   Helgrind-profiler-write_names
+   Helgrind:Race
+   fun:write_names
+}
+# profiler: the record list is written only by the sampler thread; the session owner reads/frees it after seeing loop_running drop (volatile flag + PROF_BARRIER pair), a handoff helgrind/drd do not model (the sampler is never pthread_join-ed).
+{
+   Helgrind-profiler-profile_free_records
+   Helgrind:Race
+   fun:profile_free_records
+}
+# profiler: the record list is written only by the sampler thread; the session owner reads/frees it after seeing loop_running drop (volatile flag + PROF_BARRIER pair), a handoff helgrind/drd do not model (the sampler is never pthread_join-ed).
+{
+   Helgrind-profiler-profile_session_stop
+   Helgrind:Race
+   fun:profile_session_stop
+}
+# profiler: the record list is written only by the sampler thread; the session owner reads/frees it after seeing loop_running drop (volatile flag + PROF_BARRIER pair), a handoff helgrind/drd do not model (the sampler is never pthread_join-ed).
+{
+   Helgrind-profiler-hl_profile_loop
+   Helgrind:Race
+   fun:hl_profile_loop
+}
+# profiler: the SIGPROF handler copies the interrupted thread's ucontext into shared_context; the sampler thread reads it after sem_wait. The happens-before edge sampler -> tgkill() -> handler runs through the kernel (signal delivery), which helgrind/drd cannot see.
+{
+   drd-sigprof-handler
+   drd:ConflictingAccess
+   fun:memmove
+   fun:sigprof_handler
+}
+# uncaught: g_lock is a hand-written atomic (acquire/release) spinlock, invisible to helgrind/drd; the watchdog thread only reads g_armed under it and never touches HL or Python state.
+{
+   drd-uncaught-lock
+   drd:ConflictingAccess
+   fun:lock
+   fun:watchdog_main
+}
+# uncaught: g_lock is a hand-written atomic (acquire/release) spinlock, invisible to helgrind/drd; the watchdog thread only reads g_armed under it and never touches HL or Python state.
+{
+   drd-uncaught-unlock
+   drd:ConflictingAccess
+   fun:unlock
+   fun:watchdog_main
+}
+# uncaught: g_lock is a hand-written atomic (acquire/release) spinlock, invisible to helgrind/drd; the watchdog thread only reads g_armed under it and never touches HL or Python state.
+{
+   drd-uncaught-watchdog_main
+   drd:ConflictingAccess
+   fun:watchdog_main
+}
+# profiler: the record list is written only by the sampler thread; the session owner reads/frees it after seeing loop_running drop (volatile flag + PROF_BARRIER pair), a handoff helgrind/drd do not model (the sampler is never pthread_join-ed).
+{
+   drd-profiler-read_profile_data
+   drd:ConflictingAccess
+   fun:read_profile_data
+}
+# profiler: the record list is written only by the sampler thread; the session owner reads/frees it after seeing loop_running drop (volatile flag + PROF_BARRIER pair), a handoff helgrind/drd do not model (the sampler is never pthread_join-ed).
+{
+   drd-profiler-write_names
+   drd:ConflictingAccess
+   fun:write_names
+}
+# profiler: the record list is written only by the sampler thread; the session owner reads/frees it after seeing loop_running drop (volatile flag + PROF_BARRIER pair), a handoff helgrind/drd do not model (the sampler is never pthread_join-ed).
+{
+   drd-profiler-profile_free_records
+   drd:ConflictingAccess
+   fun:profile_free_records
+}
+# profiler: the record list is written only by the sampler thread; the session owner reads/frees it after seeing loop_running drop (volatile flag + PROF_BARRIER pair), a handoff helgrind/drd do not model (the sampler is never pthread_join-ed).
+{
+   drd-profiler-profile_session_stop
+   drd:ConflictingAccess
+   fun:profile_session_stop
+}
+# profiler: the record list is written only by the sampler thread; the session owner reads/frees it after seeing loop_running drop (volatile flag + PROF_BARRIER pair), a handoff helgrind/drd do not model (the sampler is never pthread_join-ed).
+{
+   drd-profiler-hl_profile_loop
+   drd:ConflictingAccess
+   fun:hl_profile_loop
+}

@@ -150,8 +150,10 @@ Things that pass their tests but were never seen in the real game:
   no total deadline and is sent twice per error); the handler's modal `hl.UI.WinLog` on Windows waits
   for a click, so the 60 s watchdog still ends that session (untested on Windows); neither the
   decompilation findings nor the 60 s value has been exercised against a live Dead Cells error.
-- **ASAN/valgrind** were not available when the profiler and thread fixes were made; run the
-  native suites under them when possible.
+- **ASAN/UBSAN/valgrind** now run the native suites (`just test-sanitize`, `just test-valgrind`,
+  `tests/sanitize/threads.py` for helgrind/drd; see [Building](./building.md#sanitizers)). Not covered:
+  ThreadSanitizer (needs the `libtsan` runtime), GC-heap overruns (HashLink maps its own pages, so ASAN
+  cannot see them), and the Windows legs.
 
 ## 5. Framework (`modcore`, `heaps`, SDK)
 
