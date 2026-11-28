@@ -28,3 +28,7 @@ This is a deliberate fail-closed limit, not a bug report waiting to happen. The 
 ## Windows and MinGW builds are second-class citizens
 
 The only fully supported build targets are Linux (glibc) and Windows (MSVC). MinGW/MSYS2/Cygwin builds are provided in nightlies mostly because someone asked, not because they're exercised as thoroughly - see [Building](./building.md) for the gory compiler-flag details. macOS isn't supported at all yet; there's a `Brewfile` for the dependencies HashLink itself needs, but nobody's finished wiring up the framework or the CI leg to go with it.
+
+## dcmod is verified on one Dead Cells build
+
+dcmod's weapon id table, `predictable_stamp` value and hook names were verified against the Steam `steam-35` build only. Any other build still loads (dcmod logs one warning naming the features that may not work), but `weapons.define(base="<id>")` fails until the build's table is generated. See [dcmod: accepted game builds](./dcmod-builds.md).

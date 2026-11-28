@@ -39,11 +39,9 @@ the game's own `switch`, untouched.
 """
 from __future__ import annotations
 
-import hashlib
 import importlib
 import json
 import logging
-import os
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, overload
@@ -52,6 +50,7 @@ from heaps import cdb
 from heaps.cdb import CastleDB
 from modcore import Registration, current_mod
 
+from . import builds as _builds
 from . import data as _data
 
 __all__ = ["WeaponTableError", "build_sha", "classes", "create", "define", "drop", "item_id", "register",
@@ -63,7 +62,6 @@ Factory = Callable[[Any, Any], Any]
 _factories: dict[str, tuple[Factory, str | None]] = {}
 _TABLE_FILE = Path(__file__).with_name("weapon_classes.json")
 _table_cache: dict[str, list] | None = None
-_build_sha: str | None = None
 _defined: dict[str, str | None] = {}   # ids made by `define` -> owning mod id
 
 
@@ -128,28 +126,11 @@ def create(hero: Any, item: Any) -> Any | None:
 # -- the game's id -> class table ----------------------------------------------
 
 def build_sha() -> str:
-    """SHA-256 of the running game's original `hlboot.dat`.
-
-    hlmod patches the bytecode before launch and keeps the original's hash in
-    the patch report; without a report the hash of `hlboot.dat` in the
-    working directory (where the game starts) is used."""
-    global _build_sha
-    if _build_sha is None:
-        sha = None
-        try:
-            from modcore import _patches
-            report = _patches.report()
-            sha = report.get("original_sha256") if report else None
-        except Exception:
-            sha = None
-        if not sha:
-            try:
-                sha = hashlib.sha256(Path("hlboot.dat").read_bytes()).hexdigest()
-            except OSError as error:
-                raise WeaponTableError(f"cannot determine the game build (no patch report and no hlboot.dat in "
-                                       f"{os.getcwd()}): {error}") from error
-        _build_sha = str(sha)
-    return _build_sha
+    """SHA-256 of the running game's original `hlboot.dat` (see `dcmod.builds.sha`)."""
+    try:
+        return _builds.sha()
+    except _builds.BuildError as error:
+        raise WeaponTableError(str(error)) from error
 
 
 def _regenerate_hint() -> str:
