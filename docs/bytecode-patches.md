@@ -96,9 +96,175 @@ value, and the function as hlasm to start from, with:
 python3 tools/hlpatch.py fingerprint hlboot.dat libs.Delayer.addF --show
 ```
 
+## Op-level patches: `mode: edit`
+
+Replacing a whole function is heavy for a small fix, and brittle: `expect:` pins
+the entire original, so a game update that changes any op of the function turns the
+patch off. An **edit patch** states only what it changes. Its body is a list of
+steps applied in order to the function's existing ops (the same hlasm text
+`tools/hlpatch.py dump` prints), and its fingerprint covers only the ops its
+steps matched.
+
+```
+id:         my_mod.longer-darkness
+target:     en.Hero.get_darknessCounterMax
+mode:       edit
+expect-ops: [sha1:14ae28355fc5e42445871b83c97fc9bbb2301260]   # optional pin, see below
+priority:   0                                                 # optional, see "Several edit patches"
+---
+match: Float $r, 30.0
+replace operand 1 with 60.0
+```
+
+Everything from the replace format carries over: `id`, `target`, `requires`,
+`supersedes`, `note`, `expect:` (a whole-function pin still works), names instead
+of indices (`@fn()`, `@type()`, `@prim()`, `@native()`, `@global(pkg.Class)` for a
+class's static data), and the failure behaviour. New in edit bodies is `@reg(name)`:
+a register by the source name in the function's debug info (`tools/hlpatch.py dump`
+lists them; `this` is `reg0` in methods).
+
+### Steps
+
+A step is one unindented line; indented lines under it are its pattern or body.
+Blank lines and `# comments` are ignored.
+
+| Step | Effect |
+|---|---|
+| `match [SEL]: <op>` + an action | find an op and act on it |
+| `match [SEL]:` + indented ops + an action | find a *window* of consecutive ops |
+| `replace:` + ops | replace the matched ops with these |
+| `delete` | remove the matched ops |
+| `insert before:` / `insert after:` + ops | add ops before the first / after the last matched op |
+| `replace operand [K.]N with VALUE` | change operand N (0-based, in the op's text order) of op K of the window (default 0): an `Int`/`Float`/`String` constant, a global, a register, a function |
+| `insert at entry:` + ops | run these ops once when the function starts (a loop back to the first op skips them) |
+| `insert before every <op>:` / `insert after every <op>:` + ops | the same for every op matching the pattern, e.g. `insert before every Ret $v:` |
+| `retarget call [SEL] @fn(a) -> @fn(b)` | point calls (any op that names function `a`) at `b` |
+| `skip call [SEL] @fn(a) [result V]` | drop a call and put a constant in its result register: `0` / `0.0` / `false` / `null` by the register's type, or `V`; a void call is simply removed |
+| `reg $name @prim(i32)` | allocate a new register (appended to `.regs`); use it as `$name` |
+
+**Selectors** (`SEL`, default `one`): `one` requires exactly one match and
+otherwise errors with how many there were; `first`, `last`, `nth K` (1-based) pick
+one; `all` takes every (non-overlapping) match and needs at least one.
+
+**Op patterns** read like hlasm: `Opcode operand, operand`. `_` matches any one
+operand; a trailing `*` any remaining operands; `Call*` globs the opcode; a pattern
+with no operands (`Ret`) matches any. `$name` *captures* an operand: the first use
+binds it, a later use in the same match must be the same operand, and in the ops
+you insert `$name` stands for what it captured (`insert before every Ret $v:` can
+use `$v`). Constants compare by value, not pool index (`5`, `0x5`).
+
+**Inserted ops** are plain hlasm. Registers you need come from `reg $name TYPE`;
+`.label name` inside a body defines a label that is renamed so each insertion gets
+its own, and jumps in the body may target those or any existing label of the
+function (`Lnn`, as `dump` shows). Inserted ops inherit the debug position of the
+op they sit next to.
+
+**Jumps stay consistent.** Jumps are kept as labels while editing, so inserting or
+deleting never shifts a target. A jump to an op you insert *before* now runs the
+inserted ops first (so code before every `Ret` covers every path); a jump to the op
+after an `insert after` skips them; a jump to a deleted or replaced op goes to
+what replaces it (or follows it). A jump into the *middle* of a matched window is
+refused (match fewer ops). `.assigns` positions follow their ops.
+
+### `expect-ops`: fingerprint only what the patch depends on
+
+`expect-ops: [sha1:..., sha1:...]` holds one hash per step that matches ops
+(`match`, `insert ... every`, `retarget call`, `skip call`; `insert at entry` and
+`reg` have none), in order. Each hash covers the ops that step matched (names
+instead of indices, jump targets as relative offsets, debug positions ignored), so:
+
+- an unrelated change elsewhere in the function does **not** invalidate the patch;
+- a change to a matched op does, even where the pattern uses wildcards: the patch is
+  skipped with `matched region changed: this step matched ..., hash X but expect-ops #N pins Y`;
+- a pattern that no longer matches anything fails with `pattern ... not found` and the
+  three closest ops of the function; one that matches too often with
+  `matched N times but the selector is one`.
+
+`tools/hlpatch.py check` prints the line to add for every edit patch lacking it.
+
+### Several edit patches on one function
+
+Whole-function patches still conflict with *anything* on the same function. Edit
+patches from different mods may share a function, provided their regions do not
+overlap. Each patch is first matched alone against the original function; then,
+for every pair, the ops each one matched or wrote are compared:
+
+- both **write** (replace / delete / replace operand / retarget / skip) the same op, or one
+  writes an op the other matched (a window, or the anchor of an insertion): **conflict**,
+  both patches are skipped and the message names the op and both patches;
+- two patches that only **insert** at the same op, or only read the same context, do not conflict.
+  They apply in `(priority, id)` order (lower `priority` first, default 0): later insertions
+  end up closer to the original op.
+
+The surviving patches are applied one after another in that order, each checked by
+crashlink before the next, so the result is deterministic and a bad patch never
+takes the others down. `supersedes`, `[patches] prefer` and `disable` work as
+before.
+
+### Worked examples (Dead Cells)
+
+All three were verified with `tools/hlpatch.py check` against the Steam
+`hlboot.dat`; start any of them with `tools/hlpatch.py dump hlboot.dat <function>`.
+
+**1. Change a constant.** `en.Hero.get_darknessCounterMax` computes `12 * 30.0`:
+
+```
+ 0  Int reg2, 12
+ 1  ToSFloat reg1, reg2
+ 2  Float reg3, 30.0
+ 3  Mul reg1, reg1, reg3
+ 4  Ret reg1
+```
+
+```
+id:         examples.longer-darkness
+target:     en.Hero.get_darknessCounterMax
+mode:       edit
+expect-ops: [sha1:14ae28355fc5e42445871b83c97fc9bbb2301260]
+---
+match: Float $r, 30.0
+replace operand 1 with 60.0
+```
+
+`check` shows the whole change: `-  Float reg3, 30.0` / `+  Float reg3, 60.0`.
+
+**2. Skip a call.** `Boot.cancelSlowMo` ends with `Call2 reg2, @fn(libs.Delayer.cancelById), reg3, reg4`
+(the result register is void). Removing it:
+
+```
+id:         examples.no-slowmo-cancel
+target:     Boot.cancelSlowMo
+mode:       edit
+expect-ops: [sha1:d61626652b81472d70958120d358e9da421f29a6]
+---
+skip call @fn(libs.Delayer.cancelById)
+```
+
+With a result: `skip call @fn(tool.Inventory.hasItem) result true` in
+`en.Hero.getInfectionTickLimitS` makes that item check always pass (the `bool` result
+register gets `Bool reg1, true`).
+
+**3. Insert a call before every return.** `en.Hero.getInfectionTickLimitS` has two
+`Ret`s (it returns from inside a branch and at the end):
+
+```
+id:         examples.hud-on-return
+target:     en.Hero.getInfectionTickLimitS
+mode:       edit
+expect-ops: [sha1:92e2e3dbae7037e9ca135e0ae65c61ab33ee9908]
+---
+reg $unused @prim(void)
+insert before every Ret:
+    Call1 $unused, @fn(en.Hero.refreshInfectionHud), reg0
+```
+
+`check` shows the call added in front of both returns (`reg0` is `this`; the new
+register `reg12` is appended to `.regs`).
+
 ## Conflicts
 
-Two patches that rewrite the same function never get silently merged or ordered.
+Two patches that rewrite the same function never get silently merged or ordered
+(except edit patches with disjoint regions, above).
 Both are skipped with a message naming each mod, unless you resolve it:
 
 - a patch can say `supersedes: [other.id]`, or
@@ -116,7 +282,7 @@ A conflict involving a `requires: required` patch stops the launch.
 
 | Situation | Result |
 |---|---|
-| target function missing / `expect` mismatch / name unresolved / bad hlasm | the patch is skipped, a banner lists why (stderr); a `required` patch refuses to launch |
+| target function missing / `expect` or `expect-ops` mismatch / pattern not found or ambiguous / name unresolved / bad hlasm / edit regions overlapping another patch | the patch is skipped, a banner lists why (stderr); a `required` patch refuses to launch |
 | malformed `.hlpatch` file | reported, ignored; the rest still apply |
 | patched bytecode fails validation | the game runs unpatched, loudly |
 | anything unexpected in the patcher | the game runs unpatched, with the traceback |
@@ -134,11 +300,16 @@ moves it), so every later launch just loads the patched copy.
 ## Tooling
 
 ```sh
-python3 tools/hlpatch.py check hlboot.dat                 # dry run: resolve + apply, write nothing
+python3 tools/hlpatch.py check hlboot.dat                 # dry run: resolve + apply, write nothing;
+                                                          # edit patches print a unified diff of ops
+                                                          # and the expect-ops line to pin them
 python3 tools/hlpatch.py apply hlboot.dat -o patched.dat  # a patched copy, for other loaders
 python3 tools/hlpatch.py fingerprint hlboot.dat <function> [--show]
+python3 tools/hlpatch.py dump hlboot.dat <function>       # ops with indices, labels and names
 python3 tools/hlpatch.py reset                            # clear the crash-loop guard
 ```
+
+`check --patch file.hlpatch` adds a patch that is not in any mod directory.
 
 From a mod, `modcore._patches.report()` says what happened this launch and
 `modcore._patches.applied("my.patch.id")` is a quick check.
@@ -151,7 +322,6 @@ get a copy (without its GUI) in `mods/_vendor/crashlink`; the patcher also honou
 
 ## Not (yet) possible
 
-Patches replace whole functions. Inserting or rewriting a few ops inside a
-function, matching instruction patterns, adding new functions, and applying
-patches to bytecode already in memory (instead of a patched copy) are natural
-extensions; see the [roadmap](./roadmap.md).
+Adding new functions, editing several functions in one patch, and applying patches
+to bytecode already in memory (instead of a patched copy) are natural extensions; see
+the [roadmap](./roadmap.md).

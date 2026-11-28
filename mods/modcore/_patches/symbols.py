@@ -23,7 +23,7 @@ _KIND_NAMES = {0: "void", 1: "u8", 2: "u16", 3: "i32", 4: "i64", 5: "f32", 6: "f
                10: "fun", 11: "obj", 12: "array", 13: "type", 14: "ref", 15: "virtual", 16: "dynobj", 17: "abstract",
                18: "enum", 19: "null", 20: "method", 21: "struct", 22: "packed"}
 
-_REFERENCE = re.compile(r"@(fn|type|prim|native)\(([^()]*)\)")
+_REFERENCE = re.compile(r"@(fn|type|prim|native|global)\(([^()]*)\)")
 _INDEX = re.compile(r"\b([ftg])@(\d+)\b")
 _POSITION = re.compile(r"\s+@-?\d+:-?\d+\s*$")
 _FIRST_POSITION = re.compile(r"@(-?\d+):(-?\d+)")
@@ -110,6 +110,17 @@ class Symbols:
     def type(self, name: str) -> int:
         return self._unique(self._build_types(), name, "type")
 
+    def global_(self, name: str) -> int:
+        """The global holding a class's (or enum's) static data."""
+        index = self.type(name)
+        try:
+            value = int(self.code.types[index].definition._global.value)
+        except AttributeError:
+            raise SymbolError(f"type {name!r} has no global") from None
+        if value <= 0:
+            raise SymbolError(f"type {name!r} has no global")
+        return value - 1
+
     def prim(self, kind: str) -> int:
         self._build_types()
         number = PRIMITIVES.get(kind.lower())
@@ -151,6 +162,8 @@ class Symbols:
                         return f"t@{self.type(argument)}"
                     if kind == "prim":
                         return f"t@{self.prim(argument)}"
+                    if kind == "global":
+                        return f"g@{self.global_(argument)}"
                     lib, _, name = argument.partition(",")
                     return f"f@{self.native(lib.strip(), name.strip())}"
                 except SymbolError as error:
@@ -160,27 +173,27 @@ class Symbols:
 
     # -- fingerprint ----------------------------------------------------------
 
+    def canonical_line(self, line: str) -> str:
+        """`line` with every `f@N`/`t@N`/`g@N` replaced by the name it points at."""
+        def label(match: re.Match[str]) -> str:
+            prefix, number = match.group(1), int(match.group(2))
+            if prefix == "f":
+                return f"f@{self.function_name(number)}"
+            if prefix == "t":
+                return f"t@{self.type_label(number)}"
+            try:
+                entry = self.code.globals[number]
+                return f"g@{self.type_label(int(getattr(entry, 'value', entry)))}"
+            except Exception:
+                return "g@?"
+        return _INDEX.sub(label, line)
+
     def canonical(self, function_text: str) -> str:
         """An hlasm function block with indices replaced by names and debug
         positions removed: stable across builds for an unchanged function."""
         lines = function_text.splitlines()
-        out = []
-        for line in lines[1:]:  # the `.f@N  # name` header differs by build
-            line = _POSITION.sub("", line.rstrip())
-
-            def label(match: re.Match[str]) -> str:
-                prefix, number = match.group(1), int(match.group(2))
-                if prefix == "f":
-                    return f"f@{self.function_name(number)}"
-                if prefix == "t":
-                    return f"t@{self.type_label(number)}"
-                try:
-                    entry = self.code.globals[number]
-                    return f"g@{self.type_label(int(getattr(entry, 'value', entry)))}"
-                except Exception:
-                    return "g@?"
-            out.append(_INDEX.sub(label, line))
-        return "\n".join(out)
+        # the `.f@N  # name` header differs by build
+        return "\n".join(self.canonical_line(_POSITION.sub("", line.rstrip())) for line in lines[1:])
 
     def fingerprint(self, function_text: str) -> str:
         digest = hashlib.sha1(self.canonical(function_text).encode("utf-8")).hexdigest()

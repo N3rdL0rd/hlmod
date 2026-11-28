@@ -4,6 +4,7 @@
     hlpatch.py check hlboot.dat                    # dry-run every mod's patches
     hlpatch.py apply hlboot.dat -o patched.dat     # write a patched copy
     hlpatch.py fingerprint hlboot.dat libs.Delayer.addF --show
+    hlpatch.py dump hlboot.dat libs.Delayer.addF   # ops with indices, to write edit patches
     hlpatch.py reset                               # clear the crash-loop guard
 
 Run from a checkout (uses `mods/` and the vendored crashlink) or point

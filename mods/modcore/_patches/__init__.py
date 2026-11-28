@@ -3,8 +3,9 @@
 Before the game's bytecode is JIT-compiled, hlmod finds the `.hlpatch` files
 that enabled mods ship in `<mod>/patches/`, applies them with crashlink to a
 copy of `hlboot.dat`, and runs the game from that copy. Patches replace whole
-functions by NAME (see `format.py`), so they survive game updates that do not
-touch the function and fail loudly when they do.
+functions by NAME (see `format.py`) or, in `mode: edit`, edit a few ops of one
+(see `edits.py`), so they survive game updates that do not touch what they
+depend on and fail loudly when they do.
 
 The patched bytecode is cached by (original hash, patch set, crashlink
 version), so only the first launch with a given set pays the cost. The original
