@@ -56,6 +56,7 @@ def modules():
         heaps = types.ModuleType("heaps")
         heaps.__path__ = [str(ROOT / "mods" / "heaps")]
         heaps.transform = lambda target, function: _Closable()
+        heaps.invalidate_cache = lambda: None
         sys.modules["heaps"] = heaps
         dcmod = types.ModuleType("dcmod")
         dcmod.__path__ = [str(ROOT / "mods" / "dcmod")]
