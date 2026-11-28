@@ -29,7 +29,7 @@ the team (no range limit). `addF` pushed each new task and then re-sorted the
 entire pending queue with a closure-compared merge sort, so every one of those
 hundreds of adds paid for a full sort.
 
-**Fix.** `mods/dcmod/patches/delayer-addf.hlpatch` keeps the push and replaces the
+**Fix.** the `addF` section of `mods/dcmod/patches/delayer.hlpatch` keeps the push and replaces the
 sort with a native insertion. The queue is already sorted, so the resulting order
 is exactly what the stable sort produced (checked over 878 mixed inserts); those
 inserts took 2.6 ms against 143.9 ms, and the combo is smooth in play. A Python
@@ -37,9 +37,13 @@ hook doing the same insertion was only about 3x faster, because interpreter
 overhead per call approaches the cost it removes.
 
 `addMs` and `addS` carry their own inlined copy of the same push-and-sort, so
-dcmod patches all three (`delayer-addf`, `delayer-addms`, `delayer-adds`); the
+dcmod patches all three from one multi-section file, `dcmod.delayer` (sections
+`addF`, `addMs`, `addS`; see [several functions](#several-functions-in-one-file)); the
 latter two produce the same order as the originals and run about 30x faster
-(about 80 ms to 3 ms for 760 mixed inserts). dcmod ships them unconditionally.
+(about 80 ms to 3 ms for 760 mixed inserts). dcmod ships them unconditionally, and all
+three apply or none does. The file replaces three single-function patches
+(`dcmod.delayer-addf`, `-addms`, `-adds`): their ids still name the sections, see
+[migration](#migrating-single-function-files).
 
 ## The `.hlpatch` format
 
@@ -95,6 +99,100 @@ value, and the function as hlasm to start from, with:
 ```sh
 python3 tools/hlpatch.py fingerprint hlboot.dat libs.Delayer.addF --show
 ```
+
+## Several functions in one file
+
+A fix that touches several functions (like the Delayer fix) is one file with a
+**file-level header** and one **section** per function. A section opens with a
+`=== target: pkg.Class.method` line, continues with its own header keys, a `---`
+line and its body (which ends at the next `===` line or the end of the file):
+
+```
+# comments before the first key belong to the file
+id:         dcmod.delayer                 # the patch id of the FILE
+note:       why                           # default for every section
+requires:   optional                      # default for every section
+supersedes: [old.patch.id]                # the whole file supersedes these
+priority:   0                             # default for edit sections
+atomic:     true                          # default for multi-section files
+
+=== target: libs.Delayer.addF
+name:       addF                          # optional alias, see below
+aka:        [dcmod.delayer-addf]          # optional former ids that still name this section
+expect:     sha1:cebcaac8109217ecff12e5727e3fc0df354bb249
+---
+.regs+ @prim(array) @type(libs._Delayer.Task)
+.ops
+    ...
+
+=== target: libs.Delayer.addS
+mode:       edit                          # sections can be edit patches
+requires:   required                      # overrides the file's value for this section
+expect-ops: [sha1:...]
+---
+match: Int $r, 10
+replace operand 1 with 100
+```
+
+| Where | Keys |
+|---|---|
+| file header (before the first `===`) | `id` (required), `note`, `requires`, `supersedes`, `priority`, `atomic` |
+| section header | `target` (required), `mode`, `expect`, `expect-ops`, `priority`, `requires`, `note`, `name`, `aka` |
+
+A file with no `===` line is the original single-target form, unchanged (same id,
+messages and cache key). A `===` line at the start of a body line is always a new
+section, so a section body cannot contain one (hlasm and edit steps never do).
+`priority:` at file level is only the default for `mode: edit` sections.
+
+**Identity.** The file id is the patch id. A section is `<id>#<n>` (1-based, in file
+order) in reports, and can also be addressed as `<id>#<name>` (its `name:`),
+`<id>:<target>`, or by any `aka:` id; the bare `<id>` means every section. These names
+work in `supersedes:` (`supersedes: [other.id]` supersedes all sections of that file,
+`other.id#2` or `other.id:pkg.Class.method` one of them), in `hlmod.toml`
+`disable` and `prefer` values, and in `modcore._patches.applied(...)` (the bare id is
+true when every section applied).
+
+**Atomic groups.** `atomic: true` is the default for multi-section files; it means the
+file is one fix:
+
+| Situation | `atomic: true` | `atomic: false` |
+|---|---|---|
+| a section's target is missing, its `expect`/`expect-ops` does not match, a pattern does not match, hlasm is bad | **no section applies**; one entry in the banner/`check` explains every failing section and lists the sections skipped because of it | only that section is skipped, the rest apply (like separate files) |
+| a whole-function section conflicts with another patch on the function | the conflict is reported for that section (and for the other patch); the file applies nothing | only that section (and the other patch) is skipped |
+| edit sections overlap another patch's regions | same: file rejected | only the overlapping patches |
+| `[patches] disable` / `prefer` / `supersedes:` removes one section | that is a deliberate choice: the remaining sections still apply | same |
+| `requires: required` (file or a section) and anything above fails | launch refused, naming the whole file's problems | launch refused if a failing section is required |
+
+`requires:` only decides whether a failure stops the launch; inside an atomic file
+EVERY section must succeed whatever its own `requires:`. A section that applied but
+was rolled back is reported as `skipped`.
+
+**Cache and quarantine.** The patched-bytecode cache key covers the whole text of every
+file (so editing any section invalidates it), and the crash-loop quarantine unit is
+the file: a quarantine disables the file, all sections, at once.
+
+## Migrating single-function files
+
+To combine existing files: `python3 tools/hlpatch.py merge a.hlpatch b.hlpatch c.hlpatch
+--id my.fix -o my.fix.hlpatch`. Each old id becomes the section's `aka:` and the last
+component of its target becomes its `name:`, so `[patches]` settings and `supersedes:`
+that use the old ids still work (`disable = ["dcmod.delayer-addf"]` now disables
+just the `addF` section). `convert-split` goes the other way and gives back the
+original ids. Delete the old files after merging, or both define the same function
+and conflict.
+
+dcmod's `delayer-addf`/`-addms`/`-adds` became `dcmod.delayer`:
+
+| Old name (still accepted) | New names |
+|---|---|
+| `dcmod.delayer-addf` | `dcmod.delayer#1`, `dcmod.delayer#addF`, `dcmod.delayer:libs.Delayer.addF` |
+| `dcmod.delayer-addms` | `dcmod.delayer#2`, `dcmod.delayer#addMs`, `dcmod.delayer:libs.Delayer.addMs` |
+| `dcmod.delayer-adds` | `dcmod.delayer#3`, `dcmod.delayer#addS`, `dcmod.delayer:libs.Delayer.addS` |
+
+`dcmod.delayer` as a whole disables or supersedes all three. The patched function bodies
+are byte-identical to what the three old files produced. One difference: the group
+is atomic now, so if a game update changes one of the three functions, none of them is
+patched (before, the other two stayed patched).
 
 ## Op-level patches: `mode: edit`
 
@@ -267,7 +365,8 @@ Two patches that rewrite the same function never get silently merged or ordered
 (except edit patches with disjoint regions, above).
 Both are skipped with a message naming each mod, unless you resolve it:
 
-- a patch can say `supersedes: [other.id]`, or
+- a patch can say `supersedes: [other.id]` (for sections of multi-section files, see
+  [the names](#several-functions-in-one-file)), or
 - the player/modder decides in `hlmod.toml`:
 
 ```toml
@@ -282,6 +381,7 @@ A conflict involving a `requires: required` patch stops the launch.
 
 | Situation | Result |
 |---|---|
+| (multi-section, `atomic`) any section fails | the whole file is skipped; one banner entry names every failing section |
 | target function missing / `expect` or `expect-ops` mismatch / pattern not found or ambiguous / name unresolved / bad hlasm / edit regions overlapping another patch | the patch is skipped, a banner lists why (stderr); a `required` patch refuses to launch |
 | malformed `.hlpatch` file | reported, ignored; the rest still apply |
 | patched bytecode fails validation | the game runs unpatched, loudly |
@@ -305,11 +405,17 @@ python3 tools/hlpatch.py check hlboot.dat                 # dry run: resolve + a
                                                           # and the expect-ops line to pin them
 python3 tools/hlpatch.py apply hlboot.dat -o patched.dat  # a patched copy, for other loaders
 python3 tools/hlpatch.py fingerprint hlboot.dat <function> [--show]
+python3 tools/hlpatch.py fingerprint hlboot.dat <function> --emit   # a ready-to-paste `=== target:` section
 python3 tools/hlpatch.py dump hlboot.dat <function>       # ops with indices, labels and names
+python3 tools/hlpatch.py dump hlboot.dat my.hlpatch       # (fingerprint too) every section's target
+python3 tools/hlpatch.py merge a.hlpatch b.hlpatch --id my.fix -o my.fix.hlpatch [--no-atomic]
+python3 tools/hlpatch.py convert-split my.fix.hlpatch [-o dir]   # back to single-target files
 python3 tools/hlpatch.py reset                            # clear the crash-loop guard
 ```
 
-`check --patch file.hlpatch` adds a patch that is not in any mod directory.
+`check --patch file.hlpatch` adds a patch that is not in any mod directory. For multi-section files
+`check` prints one status line per section (`applied  my.fix#1 (name)  target`), each edit
+section's diff, and a `file my.fix: atomic, 3 section(s): all ok` summary (or the one failure report).
 
 From a mod, `modcore._patches.report()` says what happened this launch and
 `modcore._patches.applied("my.patch.id")` is a quick check.
@@ -322,6 +428,6 @@ get a copy (without its GUI) in `mods/_vendor/crashlink`; the patcher also honou
 
 ## Not (yet) possible
 
-Adding new functions, editing several functions in one patch, and applying patches
+Adding new functions and applying patches
 to bytecode already in memory (instead of a patched copy) are natural extensions; see
 the [roadmap](./roadmap.md).

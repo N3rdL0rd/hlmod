@@ -131,7 +131,9 @@ arguments, usage errors, `/help` listing and Tab completion; see
 
 dcmod ships [bytecode patches](./bytecode-patches.md) that always apply (there is
 no setting): the `Delayer.addF`/`addMs`/`addS` fix for the Panchaku combo lag
-spike. They are applied before the game starts, cached after the first launch
+spike, one multi-section patch file, `dcmod.delayer` (all three functions apply together or not at all;
+the former ids `dcmod.delayer-addf`/`-addms`/`-adds` still name its sections in `hlmod.toml`
+`[patches]`). They are applied before the game starts, cached after the first launch
 (which takes about 16 s once), and skipped with a loud message if a game update
 changes the functions they target.
 
