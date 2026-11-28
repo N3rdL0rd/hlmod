@@ -128,6 +128,68 @@ def main() -> None:
                       f"safe hook under {mode}", r)
                 check(not r.has(UNCAUGHT) and not r.reports, f"safe hook under {mode} is not an uncaught error", r)
 
+            # The game's own deliberate exception passes back through a hook unchanged in every mode:
+            # its caller's catch sees it, nothing is logged as a Python error, nothing exits.
+            for mode in ("propagate", "exit", "continue"):
+                for case in ("game_throw", "game_throw_safe_before", "game_throw_safe_after", "game_throw_callback"):
+                    r = run(case, mode, "1", UNCAUGHT_PAUSE="0")
+                    label = f"{case} under {mode}"
+                    check(r.code == 0 and r.has("THROWER_RAN"), f"{label}: the original runs, exit status {r.code}", r)
+                    check(r.has("GAME_CAUGHT_THROW GAME_THROW"), f"{label}: the game's catch must see its own exception", r)
+                    check(not r.has("NO_THROW") and not r.has("Swallowed") and not r.has(UNCAUGHT) and not r.reports
+                          and not r.has("BOOM_SAFE_AFTER") and not r.has("HANDLER_RAN"),
+                          f"{label}: no Python error, no swallowing, no handler, no report", r)
+                r = run("game_throw_safe_before", mode, UNCAUGHT_PAUSE="0")
+                check(r.has("BOOM_SAFE_BEFORE") and r.has("failed and was skipped"),
+                      f"safe hook failing before call_next under {mode} is logged and skipped", r)
+            # A game exception nobody catches reaches the game's handler; it is attributed to the
+            # game and the policy does not apply (not even `exit`).
+            for mode in ("propagate", "exit", "continue"):
+                r = run("game_throw_uncaught", mode, "1", UNCAUGHT_PAUSE="0")
+                check(r.code == 0 and not r.reports, f"uncaught game exception under {mode}: status {r.code}", r)
+                check(r.has("GAME EXCEPTION (not a Python error)") and r.has("Origin: the GAME")
+                      and r.has("mod 'uncaught_fixture'") and not r.has(UNCAUGHT) and not r.has("Origin: PYTHON"),
+                      f"uncaught game exception under {mode}: log must name the game as the origin and the mod hook", r)
+                check(r.index("GAME EXCEPTION") < r.index("HANDLER_RAN") < r.index("LOOP_CAUGHT") < r.index("FIXTURE_DONE"),
+                      f"uncaught game exception under {mode}: the game's own handling runs", r)
+            # An error that originates in Python is still swallowed by `continue`, and the original
+            # then runs and throws its own exception to the caller.
+            r = run("game_throw_pyfail", "continue")
+            check(r.code == 0 and r.has("BOOM_PYFAIL") and r.has("Swallowed") and r.has("Origin: PYTHON"),
+                  "continue swallows a Python failure around a throwing original", r)
+            check(r.index("Swallowed") < r.index("THROWER_RAN") < r.index("GAME_CAUGHT_THROW GAME_THROW"),
+                  "continue/pyfail: the original still runs and its exception reaches the game", r)
+            r = run("game_throw_pyfail_uncaught", "exit")
+            check(r.code == EXIT_CODE and len(r.reports) == 1 and r.has("Origin: PYTHON") and not r.has("THROWER_RAN"),
+                  "exit: a Python failure around a throwing original still exits", r)
+            report = r.reports[0].read_text(encoding="utf-8", errors="replace")
+            check("origin: Python" in report and "Mod hooks on the stack:" in report and "mod 'uncaught_fixture'" in report,
+                  f"exit: the crash report names Python as the origin and the hook's mod:\n{report}", r)
+            r = run("game_throw_pyfail", "propagate", UNCAUGHT_PAUSE="0")
+            check(r.has("Origin: PYTHON") and r.has("Mod hooks on the stack:") and r.has("mod 'uncaught_fixture'"),
+                  "propagate: the log names the origin and the hook's mod", r)
+            r = run("callback", "propagate", UNCAUGHT_PAUSE="0")
+            check(r.has("Origin: PYTHON") and r.has("No mod hook was on the stack"), "callback errors name no hook", r)
+
+            # watchdog default per game profile; hlmod.toml and the environment still override it.
+            r = run("hook", "propagate", UNCAUGHT_PAUSE="0")
+            check(r.has("watchdog 10 s (default)"), "startup log shows the global default", r)
+            r = run("hook", "exit", HLMOD_GAME_PROFILE="dead cells")
+            check(r.has("watchdog 60 s (profile Dead Cells)"), "startup log shows the profile default", r)
+            report = r.reports[0].read_text(encoding="utf-8", errors="replace")
+            check("watchdog 60000 ms, from profile Dead Cells" in report, f"crash report shows the effective value:\n{report}", r)
+            r = run("hook", "exit", toml='[hlmod]\nuncaught_watchdog = 7\n', HLMOD_GAME_PROFILE="Dead Cells")
+            report = r.reports[0].read_text(encoding="utf-8", errors="replace")
+            check(r.has("watchdog 7 s ([hlmod] uncaught_watchdog)") and "watchdog 7000 ms, from [hlmod] uncaught_watchdog" in report,
+                  f"hlmod.toml overrides the profile:\n{report}", r)
+            r = run("hook", "propagate", "1", UNCAUGHT_HANDLER="sleep", HLMOD_GAME_PROFILE="Dead Cells")
+            check(r.code == EXIT_CODE and r.seconds < 15 and r.has("watchdog 1 s ($HLMOD_UNCAUGHT_WATCHDOG)"),
+                  "the environment overrides the profile (the watchdog fires after 1 s, not 60)", r)
+            report = r.reports[0].read_text(encoding="utf-8", errors="replace")
+            check("watchdog 1000 ms, from $HLMOD_UNCAUGHT_WATCHDOG" in report, f"watchdog report source:\n{report}", r)
+            r = run("hook", "propagate", UNCAUGHT_PAUSE="0", HLMOD_GAME_PROFILE="No Such Game")
+            check(r.has("watchdog 10 s (default)"), "an unknown profile name leaves the global default", r)
+
             # watchdog: a handler that never returns is cut off within the timeout.
             for handler in ("sleep", "busy"):
                 r = run("hook", "propagate", "1", UNCAUGHT_HANDLER=handler)

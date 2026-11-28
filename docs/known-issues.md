@@ -83,10 +83,48 @@ What hlmod does about it, in order:
    handler a background OS thread (no GIL, no GC, no HL) waits for the game to
    make progress: the thread installing an error handler again (Heaps does this
    every frame, so a handler that returns and a loop that resumes disarm it) or
-   exiting. If neither happens within `uncaught_watchdog` seconds (default 10), it writes the crash report and
-   `_exit(70)`. It is armed only by such an error, so a game that is merely slow
+   exiting. If neither happens within `uncaught_watchdog` seconds (default 10, or the game
+   profile's value: 60 for Dead Cells; see [the Dead Cells error handler](#the-dead-cells-error-handler)),
+   it writes the crash report and `_exit(70)`. It is armed only by such an error, so a game that is merely slow
    or idle is never touched. Raise the timeout if your handler legitimately does
-   slow work (Dead Cells' report is an HTTP upload); `0` disables the watchdog.
+   slow work; `0` disables the watchdog. The effective value and where it came from
+   (`default`, `profile <game>`, `[hlmod] uncaught_watchdog`, `$HLMOD_UNCAUGHT_WATCHDOG`) are in the startup
+   log and the crash report.
+
+### The game's own exceptions are never touched
+
+The policy above is only about errors that **originate in Python** (hook callbacks,
+overrides, `make_callback`/`make_dynamic_callback` closures, any Python code Haxe calls).
+An exception thrown by the **game's own code**, for example inside the original function a
+hook wraps, is not a Python error, and a mod that merely hooks a function must not change
+whether the game's `catch` sees it (Haxe code uses exceptions as control flow, asserts,
+`Std.parseInt` failures, resource probes such as the `Missing shaders.cache` Dead Cells catches itself).
+So when the original throws, the very same HL exception value is rethrown to the hook's caller
+after it has passed through the Python hook chain, in **every** mode:
+
+| the exception was thrown by | `propagate` | `exit` | `continue` |
+|---|---|---|---|
+| Python (hook, override, callback, scheduler tick) and escapes the chain | thrown into the game, handler + watchdog | crash report and `_exit(70)` if no Haxe catch is left | swallowed (default result; a failed hook before the original lets the original run) |
+| the game's original, passing back through `call_original`/`call_next` | rethrown unchanged | rethrown unchanged (never exits) | rethrown unchanged (never swallowed) |
+| the game's own code, reached through a Python callback that called Haxe (`hlmod.call`...) and did not catch it | rethrown unchanged | rethrown unchanged | rethrown unchanged |
+| Python, but a mod caught the game's exception and raised something else | as the first row | as the first row | as the first row |
+
+How it is decided: a Python-to-Haxe call that ends in a Haxe exception raises a `RuntimeError`
+("Haxe call raised: ...") that remembers the HL exception. When *that same error object* leaves the
+Python callback, the bridge throws the remembered HL exception back instead of treating it as a
+Python failure. A mod that catches it and raises a new exception (`raise Other() from error`) has
+made a Python error, and the policy applies to that. A Haxe call that fails because a *Python* callback below it failed
+is still a Python error. Rethrowing starts a fresh HL stack trace at the bridge; the exception value is
+the original.
+
+Logging says which side an error came from, and which mod's hook was on the stack:
+
+- A Python error is logged between `UNCAUGHT PYTHON ERROR` lines with `Origin: PYTHON` and a `Mod hooks on the stack:`
+  list (`Hook findex N, mod 'id'`; for a callback or override: "No mod hook was on the stack"). The crash report
+  carries `origin: Python`, the same list and the effective watchdog.
+- A game exception is silent while Haxe code is going to catch it (that would be noise: such exceptions are routine). Only
+  one that reaches the game's top-level handler is logged, between `GAME EXCEPTION (not a Python error)` lines with
+  `Origin: the GAME` and the hooks it passed through, and it never triggers `exit`, a crash report or the watchdog.
 
 ### Why `propagate` is the default
 
@@ -102,11 +140,17 @@ Choose `continue` only knowingly.
 
 ### Where `continue` is safe, and where it is not
 
-`continue` skips the throw, so the failed call must still return something:
+`continue` skips the throw, so the failed call must still return something. It only ever swallows
+**Python-originated** errors (see the table above); the game's own exceptions always propagate.
 
 - A **hook** that failed before reaching the original lets the original run, as
-  `safe=True` does. A hook that had already called the original (or `call_next`
+  `safe=True` does (and if the original then throws, its exception reaches the caller as usual).
+  A hook that had already called the original (or `call_next`
   into it) cannot be retried: the call returns a default instead.
+- A **safe hook** that fails before `call_next` falls through to the original; exceptions thrown by
+  the original propagate unchanged. One that fails *after* `call_next` returned logs and returns
+  the original's result. If `call_next` itself raised (the game's exception, or a later hook's), the
+  safe wrapper does not swallow it.
 - A **callback or override** returns the default for its HL return type: nothing
   for `Void`, `0` / `0.0` / `false` for numbers and booleans, `null` for objects,
   strings and closures. That is safe when the caller treats the result as optional
@@ -114,8 +158,7 @@ Choose `continue` only knowingly.
   safe where the caller relies on a real value or on the callback's side effects
   having happened: a `null` from a callback the game assumes returns an object turns
   the error into a Haxe `Null access` later, far from the cause, and a skipped
-  override leaves the object half updated. Errors that were *the game's own*
-  exceptions passing back through `call_original` are swallowed as well.
+  override leaves the object half updated.
 - Constructors, and any error raised while a Python-to-Haxe call is in progress,
   are not affected: those reach Python as a normal exception.
 
@@ -126,6 +169,42 @@ stack. See [Global configuration](./configuration.md#the-hlmod-table) for the se
 Windows and macOS builds share the code. The Windows watchdog and `exit` paths
 (including the crash report file) have been exercised only on a MinGW build under
 Wine, not on real Windows; macOS has not been run.
+
+### The Dead Cells error handler
+
+What `uncaught_watchdog = 60` for Dead Cells rests on, from decompiling the Steam build's `hlboot.dat`
+(by reading code, not from a live run):
+
+1. Heaps calls `hxd.System.reportError`, which Dead Cells sets to an anonymous function in `tool.ErrorHandler.init`.
+   It runs on the **throwing thread, the main thread, synchronously**: nothing is deferred to a worker.
+2. It saves the buffered log file, formats the exception stack, then calls `prepareErrorReportObj`
+   (exception/call stack, the log text, then `prepareCommonObj`: build/Steam/mod info, system, **GL
+   strings via `sdl.GL.getParameter`**, user and item progress, each step in its own `try/catch`)
+   and `sendReport`. A failure in any of the GL queries or the report assembly is caught and the report simply lacks that part. The
+   `getParameter` failure seen on Linux is therefore not by itself fatal.
+3. `sendReport` JSON-encodes the object, base64s and SHA-1 signs it, and POSTs it to `https://dead-cells.com/collect`
+   through a `sys.Http` subclass (`CustomHttp`) in a `try/catch` that swallows every error. At most
+   16 reports are sent per process (`totalSent`). The subclass overrides `readHttpResponse` with an empty body, so the
+   **response is never read**: the request ends as soon as the bytes are written.
+4. The only network deadline is `sys.Http.cnxTimeout = 10.0` seconds, applied with `Socket.setTimeout`
+   (`SO_SNDTIMEO` and `SO_RCVTIMEO`, per call) to the TLS socket. It bounds the TCP connect (on Linux
+   `SO_SNDTIMEO` also bounds `connect`) and **each** read or write of the mbedTLS handshake, not the whole exchange. DNS (`gethostbyname_r`)
+   has **no timeout** beyond the system resolver's own (glibc default: 5 s per nameserver and attempt, two
+   attempts, so tens of seconds with a black-holed resolver). No `Timer`, `Sys.sleep` or thread is involved.
+5. Afterwards it prints the error and stack, resets SDL windows to windowed mode and shows a modal `hl.UI.WinLog`
+   "Uncaught Exception" dialog, looping `hl.UI.loop` until the user clicks Exit (`hxd.System.exit`).
+   **On Linux `ui.hdll` is a stub** (`ui_loop` returns 2 at once, `winlog_new` returns null), so the dialog does not appear and
+   the handler returns. On Windows the loop blocks until a click.
+6. Heaps' main loop catches the same exception afterwards and reports again, so one error normally runs this twice.
+
+Consequences. Online, a report takes well under a second to a few seconds. Offline with no route it fails immediately. With an
+unreachable or black-holed network a single report can legitimately take about 10 s for the connect, up to 10 s per
+handshake read, plus resolver time, and there are two per error: the default 10 s watchdog could kill a
+handler that was only waiting for its HTTPS timeouts, and it would not be hung forever (every wait is bounded by 10 s or by the resolver).
+Hence 60 s: two reports with a connect timeout and a handshake timeout each, plus resolver slack. It also covers the
+earlier Linux hang report only if that hang was one of these waits; a handler that blocks for another reason is what the watchdog is
+for. A user on Windows with the modal dialog has until the watchdog fires to click Exit; set `uncaught_watchdog = 0` there
+if a dialog left open should not end the game. No Dead Cells run was made for this.
 
 ## The profiler is Linux-tested only
 
