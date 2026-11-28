@@ -9,6 +9,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .._fsutil import replace_file
+
 FORMAT = 1  # bump when patch semantics or the cache layout change
 CRASH_LIMIT = 2  # unconfirmed launches in a row before a patch set is quarantined
 
@@ -42,14 +44,14 @@ def _write(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(value, indent=2), encoding="utf-8")
-    os.replace(temporary, path)
+    replace_file(temporary, path)
 
 
 def write_bytes(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_bytes(data)
-    os.replace(temporary, path)
+    replace_file(temporary, path)
 
 
 def load_report(key: str) -> dict:

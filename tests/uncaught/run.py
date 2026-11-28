@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -96,6 +97,8 @@ def main() -> None:
                 check(not r.has("HANDLER_RAN") and not r.has("AFTER_ERROR") and not r.has("FIXTURE_DONE"),
                       f"exit/{case}: nothing may run after the error", r)
                 check(len(r.reports) == 1, f"exit/{case}: one crash report", r)
+                check(re.fullmatch(r"hlmod_crash_\d{8}_\d{6}(_\d+)?\.txt", r.reports[0].name) is not None,
+                      f"exit/{case}: crash report name {r.reports[0].name!r} must be portable (no ':' etc.)", r)
                 report = r.reports[0].read_text()
                 for needle in (boom, "Traceback (most recent call last)", "uncaught_fixture", "modcore",
                                "hlmod version:", "bytecode sha256: ", "HL stack at the point", "on_uncaught_error=exit"):

@@ -85,6 +85,13 @@ def _split(path: str) -> list[str]:
     return parts
 
 
+def _same_file(first: str | Path, second: str | Path) -> bool:
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
 class PakFile:
     """An in-memory entry tree whose file contents may still live in a
     memory-mapped source archive."""
@@ -321,13 +328,27 @@ class PakFile:
     # -- writing ---------------------------------------------------------
 
     def write(self, destination: str | Path | BinaryIO) -> None:
-        """Serialise the archive. Writing to a path is atomic."""
+        """Serialise the archive. Writing to a path is atomic. Writing over the file this
+        archive is memory-mapped from detaches the tree and closes the map first (Windows
+        cannot replace a mapped file)."""
         if isinstance(destination, (str, Path)):
             path = Path(destination)
+            if self._source is not None and _same_file(self._source.name, path):
+                # Writing over the archive this tree is mapped from: Windows cannot
+                # replace a mapped file, and the tree must not read a file it replaces.
+                self.detach()
+                self.close()
             temporary = path.with_name(path.name + ".tmp")
             with open(temporary, "wb") as out:
                 self._write(out)
-            os.replace(temporary, path)
+            try:
+                os.replace(temporary, path)
+            except PermissionError as error:
+                # Windows: the destination is open or memory-mapped elsewhere (another
+                # PakFile.open of it, the game itself).
+                temporary.unlink(missing_ok=True)
+                raise PakError(f"Cannot replace {str(path)!r}: it is open or memory-mapped by another "
+                               f"PakFile or process (close it first): {error}") from error
         else:
             self._write(destination)
 
