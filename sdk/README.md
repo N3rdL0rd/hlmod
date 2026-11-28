@@ -2,7 +2,9 @@
 
 A CLI companion to [hlmod](https://github.com/N3rdL0rd/hlmod). Installs hlmod
 into any game directory, and scaffolds new mod projects that target any
-install it knows about - all without the GUI installer.
+install it knows about - all without the GUI installer. `hlmod-sdk find <query>` searches a game's
+bytecode for the function, class, string or field to hook (exact hook string, signature, stub import) and
+`hlmod-sdk show <hook>` decompiles it; see `docs/hlmod-sdk.md`.
 
 ## Install
 

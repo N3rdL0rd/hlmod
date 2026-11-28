@@ -8,7 +8,8 @@ sidebar_position: 6
 installer does - download a build, install it into a game directory, remember where you put it - plus one thing the GUI
 doesn't: scaffolding a starter mod project against any install it knows about. It exists mostly so you never have to open
 a file browser to make a mod. `hlmod-sdk install`, then `hlmod-sdk new`, and you have a project with working editor
-intellisense before you've written a line of Python.
+intellisense before you've written a line of Python. `hlmod-sdk find` then looks up the function, class or string
+to hook in the game's bytecode.
 
 The interesting bit isn't the CLI itself, it's that it *isn't* a reimplementation of the [graphical installer](./installation.md).
 `installer/main.py` (the Qt GUI) imports `install()` straight out of `hlmod_sdk.installer` and runs it on a background
@@ -184,6 +185,144 @@ HLMOD_EXTRA_MODS="/home/user/projects/my_mod" "/home/user/games/deadcells/run_hl
 type starts with `Windows`). Keeping the project directory separate from the game's `mods/` folder means `git status`
 in your mod repo never has to think about the rest of the game's files, and reinstalling or updating hlmod never
 touches your project.
+
+## `hlmod-sdk find` and `hlmod-sdk show`
+
+The first step of every mod is "which function, class or string do I hook, and what is its exact name?". `find`
+answers that from the game's bytecode, without decompiling anything by hand:
+
+```sh
+hlmod-sdk find <query> [--game INSTALL|DIR] [--bytecode FILE] [--kind function|type|string|field|all]
+                       [--limit N] [--regex | --exact] [--json] [--show]
+hlmod-sdk show <hook-string | f@123 | 123> [--game ...] [--timeout SECONDS]
+```
+
+`--game` takes a registered install (index, path or substring, see `hlmod-sdk list`) or any game directory, and
+defaults to the only registered install. The bytecode searched is the *original* `hlboot.dat` (or the single `*.hl`/`*.dat`
+in the directory); `--bytecode` names a file directly. The patched copy under `hlmod_cache/bytecode/` is refused: names in
+it differ from what the game ships.
+
+**Matching.** The default is a case-insensitive substring match. `*`/`?` turn the query into a glob (`Hero.*update`),
+`--regex` takes a regular expression, `--exact` wants the whole name or its trailing dotted segments (`Hero.update`
+matches `en.Hero.update`, not `en.SuperHero.update`). Hits are ranked: exact name, then a whole trailing segment
+(`update` for `en.Hero.update`), a whole inner segment (`Hero`), a segment prefix (`updateAll`), a camelCase word boundary
+(`preUpdate`), and finally a plain substring. Within a tier the same-case match wins, then, for functions, the class
+nearest the root of its hierarchy and the most-called function, so for a short name like `update` the classes that declare a
+method rank above their deep overrides. `Class.member` also finds members the class *inherits* without overriding and
+says which ancestor declares them, which is the name you have to hook. With no match you get a "did you mean" list.
+`--limit` caps hits per kind (default 10).
+
+**What a hit tells you**
+
+- *functions*: the exact hook string, as `@hook("...")` and `hlmod.findex_for_name` resolve it (`pkg.Class.method`;
+  statics live on the companion, `pkg.$Class.method`; constructors are `pkg.$Class.__constructor__`), the findex, the
+  signature with parameter names from the debug info (`(this: en.Hero, v: Int) -> Void`), source file and line, whether it
+  is static, whether it has by-reference parameters (such a hook needs `allow_refs=True`) or shares its name with
+  another function (then it prints a findex hook), the stub import (`from stubs.en import Hero`), a paste-ready hook
+  callback, a Python call, and caller/callee counts. Functions the compiler never gave a name (closures) have no hook string;
+  `show f@123` still works on them. Natives list `hlmod.native_findex("lib", "name")`.
+- *types*: kind (class, static companion, struct, enum, abstract, virtual), super chain, own field/method/static counts,
+  allocation sites, companion type, enum constructors, stub import and `type_index`.
+- *strings*: the string and every function that uses it. A string literal is usually not loaded in place: the compiler
+  puts it in a constant-table global and functions read that global, so a plain "who loads string #N" finds nothing.
+  The index follows constant global to its readers and labels the use `const g@8984` (or `load` for a direct load, `dynget`/`dynset` for
+  dynamic field names).
+- *fields*: every class that declares a field of that name, with its type and how often it is read and written.
+
+**The index.** Parsing a 17 MB bytecode with crashlink takes seconds and about 2 GB of RAM, so the first query for a given
+`hlboot.dat` builds a compact SQLite index once (progress lines go to stderr) and every later query reads only that
+file. It lives at `~/.cache/hlmod-sdk/<sha256 of the bytecode>.db` (`$XDG_CACHE_HOME`, `%LOCALAPPDATA%\hlmod-sdk\cache` on
+Windows, `$HLMOD_SDK_CACHE` overrides), is keyed by the hash of the file and is rebuilt (and the stale one deleted)
+automatically when the game updates. `--rebuild-index` forces it.
+
+crashlink is only needed for building the index and for `show`. It is found in this order: `$HLMOD_CRASHLINK` (the
+directory that contains the `crashlink` package), `<install>/mods/_vendor` of the selected or any registered install,
+the repository's `vendor/crashlink`, an installed `crashlink` package. If none exists, `find` prints these options and
+keeps working for already indexed bytecode.
+
+On the Dead Cells install (first call, cold cache: 10.4 s to build, about 2 GB peak; later calls: 0.2 s):
+
+```text
+$ hlmod-sdk find Delayer.addF --kind function
+function  libs.Delayer.addF  f@1480
+    (this: libs.Delayer, id: String, cb: () -> Void, frames: Float) -> Void
+    libs/Delayer.hx:99 | instance method | hookable
+    hook   @hook("libs.Delayer.addF")
+           def on_addF(context, this, id, cb, frames): return context.call_next(this, id, cb, frames)
+    stub   from stubs.libs import Delayer
+    call   delayer.addF(id, cb, frames)
+    calls  16 callers, 5 callees
+```
+
+`en.Hero.update` does not exist in this game (`Entity` splits it into `preUpdate`, `postUpdate` and `fixedUpdate`), so asking
+for it shows what the zero-hit help is for:
+
+```text
+$ hlmod-sdk find en.Hero.update --exact
+No matches for 'en.Hero.update'. Did you mean: en.Hero.preUpdate, Power.update, en.Hero.postUpdate, en.Hero.fixedUpdate, Boot.update?
+$ hlmod-sdk find Hero.preUpdate --kind function --limit 1
+function  en.Hero.preUpdate  f@2137
+    (this: en.Hero) -> Void
+    en/Hero.hx:4385 | instance method | hookable
+    hook   @hook("en.Hero.preUpdate")
+           def on_preUpdate(context, this): return context.call_next(this)
+    stub   from stubs.en import Hero
+    call   hero.preUpdate()
+    calls  1 callers, 56 callees
+```
+
+A string, and where it is used through the constant table (the weapon id `NunchuckPan`, class `tool.weap.NunchuckPan`):
+
+```text
+$ hlmod-sdk find NunchuckPan --kind string --limit 1
+string  'NunchuckPan'  s@26182, constant global g@8984
+    used by 3 functions
+    en.mob.NunchuckPitcher.dropLoot (f@15051)  [const g@8984 x5]
+    tool.$Weapon.create (f@4902)  [load]
+    level.struct.PrisonStart.canGenerateThisLoreRoom (f@32137)  [const g@8984]
+$ hlmod-sdk find NunchuckPan --kind type --limit 1
+type  tool.weap.NunchuckPan  t@21706  [class]
+    extends tool.Weapon
+    3 fields, 8 methods, 1 statics, 1 allocation sites
+    static companion tool.weap.$NunchuckPan t@3929
+    stub   from stubs.tool.weap import NunchuckPan
+```
+
+A field, with the classes that own it:
+
+```text
+$ hlmod-sdk find dx --exact --kind field
+field  dx  in 18 classes, 1014 reads, 2133 writes
+    Entity (t@171) slot 30: Float  reads 673, writes 466
+    libs.heaps.HParticle (t@372) slot 3: Float  reads 158, writes 865
+    h2d.Tile (t@196) slot 5: Int  reads 68, writes 701
+    ...
+```
+
+`--json` prints the same information as one JSON document (every hit carries all the fields above, unabridged). `show`
+takes a hook string (or a unique suffix such as `Delayer.addF`, `f@1480`, or `1480`), prints the hit, the callers and
+callees, and the decompiled pseudo-Haxe; `find --show` does the same for the best function or class hit:
+
+```text
+$ hlmod-sdk show libs.Delayer.addF
+...
+callers: 16  (tool.weap.NunchuckPan.onExecute (f@35579) x9, pr.Level.attachSpecialEquipments (f@2400) x4, ...)
+callees: 5  (hl.types.ArrayObj.push (f@52), libs.Delayer.cmp (f@1477), ...)
+
+--- pseudo-Haxe for libs.Delayer.addF (crashlink decompiler; output can be incomplete) ---
+class libs.Delayer {
+    public function addF(id: String, cb: (Void -> Void), frames: Float): Void {
+        var var11: ((Dynamic, Dynamic) -> Int);
+        this.delays.push(new libs.Delayer.Task(id, this.now + frames, cb));
+        ...
+        haxe.ds.ArraySort.sort(var9, var11);
+    }
+}
+```
+
+Decompiling re-parses the bytecode and crashlink builds its inlining caches the first time, which takes tens of seconds
+on a game this size (about 40 s here); the run stops with a message after `--timeout` seconds (default 120). The decompiler
+is documented as incomplete: when it fails, `show` says so and the opcodes are still available from crashlink itself.
 
 ## The install registry
 
