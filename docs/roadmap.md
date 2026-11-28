@@ -108,5 +108,9 @@ Things that pass their tests but were never seen in the real game:
   string is `0.0.1a`, so `hlmod>=0.0.1` fails (write `hlmod>=0.0.1a`).
 - **Stubs.** Array element types are not in the bytecode (`ArrayObj` stays untyped); editor
   hover with the long `Anon_...` names is unchecked.
-- **SDK.** No remote registry or Workshop path, no update checks (explicitly out of scope so far).
+- **SDK.** No remote registry or Workshop path, no update checks (explicitly out of scope so far). The install
+  registry stores a commit, not an hlmod version, so `install-mod` only checks `hlmod>=...` when given
+  `--hlmod-version`. `slugify("3cool")` gives `_3cool`, which the loader skips (names starting with `_`): `new` should
+  prefix a letter. `hlmod-sdk find` needs crashlink (installs only have it if the release ships `mods/_vendor`) and its
+  index build peaks near 2 GB; `show` takes 45-85 s on large functions.
 - **Tests.** No automated live-game smoke test (deliberately skipped: it needs Steam).
