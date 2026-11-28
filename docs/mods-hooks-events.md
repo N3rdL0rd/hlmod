@@ -145,7 +145,7 @@ and `1.0 == 1`. Unlike pip, pre-releases are compared plainly (`<1` accepts
   them cascades like a hard dependency. An optional edge that would close a cycle is dropped.
 
 The versions come from each mod's `MOD_INFO["version"]`. The framework mods are
-`modcore`, `heaps` and `dcmod`, all `0.2.0` (pre-1.0: the API is still moving).
+`modcore`, `heaps` and `dcmod` (`0.2.0`, `0.4.0` and `0.2.0`; pre-1.0: the API is still moving).
 Requiring a constraint on a mod that declares no version is an error.
 
 ### Failure policy

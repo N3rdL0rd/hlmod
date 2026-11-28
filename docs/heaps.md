@@ -95,11 +95,63 @@ The cache is cleared when a transform is added or removed (and when `heaps.cdb` 
 heaps.replace("sfx/weapon/hit.wav", Path(__file__).parent / "my_hit.ogg")
 ```
 
-Serves one file for one game path on every access path above, with no directory layout needed and no size limit. It wins over a loose file in an overlay directory, first registration first; the registration is removed when the mod unloads. `dcmod.assets.replace` is this call.
+Serves one file for one game path on every access path above, with no directory layout needed and no size limit. It wins over every layer (loose directories and paks), first registration first; the registration is removed when the mod unloads. `dcmod.assets.replace` is this call.
 
 ## Ordering and precedence
 
-`add_overlay_dir` can be called any time - before the resource loader exists yet, from a mod's own `initialize()`, or later - since the directory is just queued until whichever `hxd.Res.init*()` the game calls actually runs. Multiple mods can each register their own overlay directory; the first one registered that contains a given path wins, so load order (see [Mods, hooks and events](./mods-hooks-events.md#discovery-and-load-order)) doubles as override priority the same way it does everywhere else in hlmod.
+`add_overlay_dir` and `add_pak` can be called any time - before the resource loader exists yet, from a mod's own `initialize()`, or later - since the layer is just queued until whichever `hxd.Res.init*()` the game calls actually runs.
+
+One deterministic order decides which file the game gets for a path (it is implemented once, in `heaps.layers.LayeredFS.resolve`, and used by both the game overlay and the Python view):
+
+| Rank | Source | Tie-break |
+|---|---|---|
+| 1 | `heaps.replace(path, file)` | first registered wins |
+| 2 | layers: `.pak` archives (`add_pak`) and loose directories (`add_overlay_dir`), ordered by `priority` | higher `priority` wins; equal priority: first registered wins (so load order, see [Mods, hooks and events](./mods-hooks-events.md#discovery-and-load-order), is the default order) |
+| 3 | the game's own resources (`res.pak`, `res1.pak`, ...) | - |
+
+A loose directory's default priority is `0`, the same as a pak's. `transform`s and `heaps.cdb` patches are not layers: they rewrite whatever the table above picked. If the best layer holds a *directory* at a path, directories from all layers merge in listings; if it holds a file, that file wins.
+
+## Layered paks: `heaps.add_pak`
+
+Heaps games layer `.pak` files (Dead Cells' own mods work that way, see [below](#how-dead-cells-layers-paks)). `heaps` does the same entirely on the Python side, without ever touching `res.pak`:
+
+```python
+reg = heaps.add_pak(Path(__file__).parent / "assets.pak", priority=10, name="mymod-assets")
+# build one with heaps.pak.PakFile.from_dir("assets").write("assets.pak"), or tools/res.py
+```
+
+* Every file in the archive appears in the game's resource tree: a path the game has is replaced, a new path becomes loadable, `getBytes`/`getText`, the `open`/`read` stream, `getSign`, `readBytes`/`size`, `exists`, directory `iterator` and `Loader.dir` all work, directories merge in listings (each name once), `heaps.transform` applies like to any resource, and `max_transform_size` / `cache_size` apply (see [Large resources](#large-resources-what-is-eager-and-what-is-left-alone)).
+* The archive is opened at once with `PakFile.open` (zero-copy `mmap`) and read lazily: gigabytes are fine, there is no 2 GiB limit (that limit is the *game's* pak reader). Entries that no transform touches are served straight from the map (copied once, into the game's buffer) and never held in the cache. A missing file raises `FileNotFoundError`, an invalid one `heaps.pak.PakError`, both at registration.
+* A path in two layers with different content logs **one** warning naming both layers (and their mods); a lower copy with the same size and Adler-32 as the winner is silent. Layers are named `<mod id>:<file>` unless you pass `name=`.
+* **`data.cdb`**: a pak that contains `data.cdb` replaces the game's file wholesale (that is how pak layering works) and logs a warning recommending `heaps.cdb` / `dcmod.data` patches, which merge across mods. Those patches still apply on top of a layered `data.cdb`: they are transforms.
+* **Unmount**: closing the `Registration`, or unloading the owning mod (also a hot reload), removes the layer, drops every cached resource and closes the `mmap`. The game then sees the layers below again. Resources the game already *loaded* (decoded images, sounds) stay loaded - hlmod cannot recall them - and an entry object the game still holds for an unmounted layer raises "file not found" on its next read. Reloading the mod mounts the layer again (and the next read sees a rebuilt archive). Note that a mounted pak is memory-mapped, so on Windows it cannot be replaced while mounted (`PakFile.write` reports it; close the registration first).
+* Limits: the archive is indexed once when mounted (path -> entry), so changes to the file afterwards are not seen until it is remounted; `replace()` paths are not listed in directories; a pak that holds a file where a higher layer holds a directory of the same name loses to the directory.
+
+### The Python view: `heaps.fs`
+
+`heaps.fs` is a `heaps.layers.LayeredFS`: the same resolution as a plain, game-independent Python object. In the game its base is the original `hxd.fs.FileSystem`; in unit tests pass a dict or a `PakFile` as `base` (or none).
+
+```python
+from heaps.layers import LayeredFS
+fs = LayeredFS({"data.cdb": b"{}"})              # base: dict, PakFile, or any exists/is_dir/read/listdir object
+layer = fs.mount_pak("mod.pak", priority=5, name="mod")
+fs.read("sfx/hit.wav")                            # bytes, precedence + transforms (transform=False for raw)
+fs.exists(p); fs.is_dir(p); fs.entry(p)           # entry: .origin .size .read() .view() .checksum()
+fs.list("sfx"); fs.paths("sfx/*.wav")             # merged listings, each name once
+fs.source_of("sfx/hit.wav")                       # "replace", a layer name, "game", or None
+fs.layers()                                       # [LayerInfo(name, kind, priority, owner, path, entries)], best first
+fs.unmount(layer)
+```
+
+## How Dead Cells layers paks
+
+Read from `hlboot.dat` (not hooked; shown for comparison). `Boot.initRes` makes one `hxd.fmt.pak.FileSystem`, calls `loadPak("res.pak")` and then `res1.pak`, `res2.pak`, ... while they exist, and hands it to `hxd.res.Loader`; `ModManager` keeps it as `originalPak`.
+
+* `loadPak` -> `addPak(input)`: reads the header; a pak whose stamp hash is not the build's `PAK_STAMP_HASH` is silently ignored. Each entry goes through `addRec(path)`: if the path exists the entry is *overwritten in place* (`file`/`pak` swapped, so later paks win), else added. Append-only in this sense: later pak, higher precedence; no priorities.
+* Workshop mods: `ModManager.activateMod` calls `loadModPak("<install dir>/res.pak")` -> `loadModPak`, which first runs `canLoadModPak` and throws "some files collide with another mod already activated" if one of the pak's files is already overridden by another mod pak, then `addPak(..., modPak = true)` (no stamp check; overwritten entries get `overridden = true`, new paths do not). `canLoadModPak` looks entries up in `dict` by the bare file *name* while `dict` is keyed by full path, so as decompiled it can only detect collisions on top-level files.
+* Unload (`unloadModPak` -> `removePak`): an overridden entry is restored to `originalFile`/`originalPak` (the entry as first created, so *base pak*, not "the layer below" when several overrode it); an entry the mod added is deleted; directories stay; the file handle opened by `loadModPak` is never closed and `removePak` re-opens the pak by path rather than reusing it. Mods' scripts are loaded separately (`ScriptManager.loadScripts`), and the game patches `data.cdb` itself through `tool.mod.CDBManager`.
+
+hlmod differs on purpose: explicit priorities instead of "last loaded wins", collisions warn instead of refusing the whole pak, unmounting restores the layer below, and the archive stays memory-mapped instead of an open file input.
 
 ## Rewriting resources: `heaps.transform`
 
@@ -111,7 +163,7 @@ heaps.transform("lang/*.po", lambda path, data: data + b'\nmsgid "hi"\nmsgstr "h
 ```
 
 `fn(path, data)` gets the bytes the game would read (the original, or a loose
-overlay file that replaced it) and returns the bytes it should see. Transforms
+overlay or pak layer file that replaced it) and returns the bytes it should see. Transforms
 match by `fnmatch` glob, chain by priority then registration order, and are
 removed when their mod unloads. Every access path sees the rewrite (`getBytes`,
 `getText`, the entry's `open`/`read` stream, `readBytes`), computed once and

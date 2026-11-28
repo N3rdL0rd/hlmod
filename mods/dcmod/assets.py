@@ -30,6 +30,10 @@ What a custom weapon usually needs, and where it goes
     effects       `fxId` names an effect in the game's atlases; reuse a
                   game effect, or replace the atlas.
 
+A whole set of assets can also ship as one archive: `assets.add_pak("assets.pak")`
+mounts a `.pak` (made with `heaps.pak.PakFile.from_dir`) as a layer, with the same
+"replaces the game's file at that path" rule and no 2 GiB limit.
+
 Not covered: building new animation/atlas data from scratch (the `.atlas`
 and `anims/` formats, the hero's per-weapon attack animations, `backFrames`
 rows): reuse existing animation ids. See `docs/dcmod-weapons.md`.
@@ -42,7 +46,7 @@ from pathlib import Path
 import heaps
 from modcore import Registration
 
-__all__ = ["add_dir", "replace"]
+__all__ = ["add_dir", "add_pak", "replace"]
 
 
 def _caller_dir(depth: int = 2) -> Path | None:
@@ -53,8 +57,10 @@ def _caller_dir(depth: int = 2) -> Path | None:
 def add_dir(path: str | Path) -> Registration:
     """Make the loose files under `path` visible to the game's resource
     loader. A relative `path` is relative to the file calling this (your mod's
-    folder). The directory must exist. First-registered directory wins when
-    two hold the same resource. Unloading the mod removes the directory."""
+    folder). The directory must exist. Among layers (this directory, other
+    mods' directories and `add_pak` archives) the higher `heaps` priority
+    wins; directories all have the default priority 0, so the first-registered
+    one wins a tie. Unloading the mod removes the directory."""
     directory = Path(path)
     if not directory.is_absolute():
         base = _caller_dir()
@@ -63,14 +69,27 @@ def add_dir(path: str | Path) -> Registration:
     directory = directory.resolve()
     if not directory.is_dir():
         raise FileNotFoundError(f"assets directory {directory} does not exist")
-    added = directory not in [Path(p).resolve() for p in heaps._overlay_dirs]
-    heaps.add_overlay_dir(directory)
+    return heaps.add_overlay_dir(directory)
 
-    def remove() -> None:
-        if added:
-            heaps._overlay_dirs[:] = [p for p in heaps._overlay_dirs if Path(p).resolve() != directory]
 
-    return Registration(remove)
+def add_pak(path: str | Path, *, priority: int = 0, name: str | None = None) -> Registration:
+    """Mount the `.pak` archive at `path` over the game's resources, like a
+    pak the game itself layers: its files replace the game's at the same
+    paths, new paths become loadable, and listings merge. A relative `path`
+    is relative to the file calling this (your mod's folder). The archive
+    must exist and be a valid pak (build one with `heaps.pak` or
+    `python3 tools/res.py pak ...`); it stays memory-mapped, read lazily,
+    until the mod unloads. Higher `priority` wins over lower and over loose
+    `add_dir` files (default 0; ties go to the first mounted); `replace`
+    beats every layer. A `data.cdb` inside the pak replaces the game's whole
+    data file and logs a warning: prefer `dcmod.data` / `heaps.cdb`
+    patches, which still apply on top. See `docs/heaps.md`, "Layered paks"."""
+    archive = Path(path)
+    if not archive.is_absolute():
+        base = _caller_dir()
+        if base is not None:
+            archive = base / archive
+    return heaps.add_pak(archive.resolve(), priority=priority, name=name)
 
 
 def replace(resource: str, file: str | Path) -> Registration:

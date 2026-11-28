@@ -145,6 +145,7 @@ from dcmod import assets
 
 assets.add_dir("assets")     # a folder next to your mod; relative to the calling file
 assets.replace("sfx/weapon/weapon_pan_hit1.wav", "my_hit.wav")
+assets.add_pak("assets.pak")  # or ship the assets as one archive (see below)
 ```
 
 `add_dir` is a thin wrapper over `heaps.add_overlay_dir`: a loose file at the
@@ -153,7 +154,12 @@ same *game resource path* replaces the game's resource when loaded through
 `python3 tools/res.py pak list <game>/res.pak 'sfx/weapon/*'`. Both calls return
 a `Registration`, so unloading your mod removes them. `replace` is
 [`heaps.replace`](./heaps.md#replacing-one-resource-heapsreplace): one file for
-one game path, read from disk on each load, any size.
+one game path, read from disk on each load, any size. `add_pak` mounts a `.pak`
+(`heaps.pak.PakFile.from_dir("assets").write("assets.pak")`) as a
+[layer](./heaps.md#layered-paks-heapsadd_pak) with the same replace/add rule, a
+`priority` (higher wins; loose `add_dir` files are priority 0) and no 2 GiB limit;
+`replace` beats all layers. A `data.cdb` inside a pak replaces the game's whole
+data file (with a warning): keep using `dcmod.data` / `heaps.cdb` patches for data.
 
 What a custom weapon usually needs:
 
