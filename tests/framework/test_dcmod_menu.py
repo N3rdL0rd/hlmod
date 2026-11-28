@@ -388,6 +388,213 @@ class WidgetRowsTest(unittest.TestCase):
         menu._pages[0].build(self.page)
         self.assertEqual([call[0] for call in self.options.calls], ["slider", "list", "color"])
 
+    def test_radio_rows_use_the_games_builder_and_convert_the_pick(self):
+        stored = []
+
+        class Radios(WidgetOptions):
+            def addRadioWidget(self, *args):
+                self.calls.append(("radio",) + args)
+
+            def addSeparator(self, *args):
+                self.calls.append(("separator",) + args)
+
+        options = Radios()
+        page = menu.PageBuilder(options, None)
+        page.radio("Mode", {"e": "Easy", "h": "Hard", "x": "Extreme"}, lambda: "h", stored.append)
+        self.assertEqual(options.calls[0], ("separator", "Mode", "flow"))
+        rows = options.calls[1:]
+        self.assertEqual([(row[1], row[2], row[4], row[5]) for row in rows],
+                         [("Easy", None, False, "flow"), ("Hard", None, True, "flow"), ("Extreme", None, False, "flow")])
+        self.assertTrue(all(type(row[4]) is bool for row in rows))
+        rows[2][3]()                  # the game's callback takes no argument
+        rows[1][3]()                  # the already chosen row: nothing to write
+        rows[0][3]()
+        self.assertEqual(stored, ["x", "e"])
+
+    def test_radio_without_heading_unknown_current_and_errors(self):
+        class Radios(WidgetOptions):
+            def addRadioWidget(self, *args):
+                self.calls.append(("radio",) + args)
+
+            def addSeparator(self, *args):
+                self.calls.append(("separator",) + args)
+
+        options = Radios()
+        page = menu.PageBuilder(options, None)
+        page.radio("", [1, 2], lambda: 99, print)
+        self.assertEqual([(call[0], call[1], call[4]) for call in options.calls], [("radio", "1", False), ("radio", "2", False)])
+        with self.assertRaises(ValueError):
+            page.radio("Empty", [], lambda: 1, print)
+        with self.assertLogs("dcmod.menu", "ERROR"):
+            page.radio("Broken", [1], lambda: 1 / 0, print)      # a failing get() marks nothing
+        self.assertIs(options.calls[-1][4], False)
+
+    def test_settings_page_radio_style_and_the_default_stays_arrows(self):
+        class Shown:
+            arrows = Setting("a", "Arrow doc.")
+            arrows.choices = ["a", "b"]
+            listed = Setting("b", "List doc.")
+            listed.choices = {"a": "Alpha", "b": "Beta"}
+            listed.style = "radio"
+
+            def __init__(self):
+                self.arrows, self.listed = "a", "b"
+
+        shown = Shown()
+        menu.settings_page("Demo", shown)
+
+        class Both(WidgetOptions):
+            def addRadioWidget(self, *args):
+                self.calls.append(("radio",) + args)
+
+            def addSeparator(self, *args):
+                pass
+
+        options = Both()
+        with mock.patch.object(menu.PageBuilder, "_text_line", lambda self, text: None):
+            menu._pages[0].build(menu.PageBuilder(options, None))
+        self.assertEqual([call[0] for call in options.calls], ["list", "radio", "radio"])
+        options.calls[2][3]()
+        self.assertEqual(shown.listed, "b")      # picking the marked row changes nothing
+        options.calls[1][3]()
+        self.assertEqual(shown.listed, "a")
+
+    def test_loose_radio_row_shares_the_mod_page(self):
+        menu.radio("R", [1, 2], lambda: 1, print)
+        self.assertEqual([p.title for p in menu._pages], ["Demo"])
+        self.assertEqual(menu._loose["demo"][0][0], "radio")
+
+
+class FakeKeys:
+    """Stands in for `dcmod.keys`: records what the menu asks of it."""
+
+    def __init__(self):
+        self.entries = {}
+        self.started = []
+        self.busy = False
+        self.subtitle = {"key": "Keyboard: K", "pad": "Gamepad: Button 2"}
+        self.registered = []
+
+    def _ensure(self, owner, action, label, default_key, default_pad):
+        entry = types.SimpleNamespace(owner=owner, action=action, label=label, default_key=default_key,
+                                      default_pad=default_pad)
+        return self.entries.setdefault(action, entry)
+
+    def register(self, action, **kwargs):
+        self.registered.append((action, kwargs))
+        return FakeRegistration(lambda: self.registered.append(("closed", action)))
+
+    def describe(self, entry, kind):
+        return self.subtitle[kind]
+
+    def capturing(self):
+        return self.busy
+
+    def start_capture(self, entry, kind, options, finished):
+        self.started.append((entry.action, kind, options, finished))
+        return True
+
+
+class SubtitleText:
+    def __init__(self):
+        self.shown = []
+
+    def set_text(self, text):
+        self.shown.append(text)
+
+
+class SimpleWidget:
+    def __init__(self):
+        self.text = SubtitleText()
+        rows = types.SimpleNamespace(
+            children=types.SimpleNamespace(getDyn=lambda index: self.text),
+            getProperties=lambda child: types.SimpleNamespace())
+        self.children = types.SimpleNamespace(length=1, getDyn=lambda index: rows)
+        self.reflows = 0
+
+    def reflow(self):
+        self.reflows += 1
+
+
+class KeybindRowsTest(unittest.TestCase):
+    def setUp(self):
+        menu._pages.clear()
+        menu._loose.clear()
+        menu._loose_page.clear()
+        FakeRegistration.current = FakeMod("demo")
+        modules, _ = dcmod_fakes.fake_game_modules("en")
+        self.keys = FakeKeys()
+        package = types.ModuleType("dcmod")
+        package.__path__ = []
+        modules.update({"dcmod": package, "dcmod.keys": self.keys})
+        patcher = mock.patch.dict(sys.modules, modules)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.widgets = []
+
+        class Simple:
+            calls = []
+
+            def get_pixelScale(inner):
+                return 1.0
+
+            def addSimpleWidget(inner, label, description, callback, offset, flow):
+                widget = SimpleWidget()
+                self.widgets.append((label, description, callback, widget))
+                return widget
+
+        self.options = Simple()
+        self.options.scrollerFlow = "flow"
+        self.page = menu.PageBuilder(self.options, FakeMod("demo"))
+
+    def test_keyboard_row_only_unless_a_default_pad_is_given(self):
+        self.page.keybind("Open panel", "open", default_key=75)
+        self.assertEqual([(w[0], w[1]) for w in self.widgets], [("Open panel", "Keyboard: K")])
+        self.assertEqual(self.keys.entries["open"].owner, "demo")
+        self.widgets.clear()
+        self.page.keybind("Both", "both", default_key=75, default_pad=2)
+        self.assertEqual([w[1] for w in self.widgets], ["Keyboard: K", "Gamepad: Button 2"])
+        self.widgets.clear()
+        self.page.keybind("Pad only", "pad", default_pad=2, keyboard=False)
+        self.assertEqual([w[1] for w in self.widgets], ["Gamepad: Button 2"])
+        with self.assertRaises(ValueError):
+            self.page.keybind("Nothing", "none", keyboard=False)
+
+    def test_choosing_a_row_starts_a_capture_and_shows_the_prompt_then_the_result(self):
+        self.page.keybind("Open panel", "open", default_key=75, default_pad=2)
+        (_, _, key_click, key_widget), (_, _, pad_click, pad_widget) = self.widgets
+        key_click()
+        pad_click()
+        action, kind, options, finished = self.keys.started[0]
+        self.assertEqual((action, kind, options), ("open", "key", self.options))
+        self.assertEqual(key_widget.text.shown, ["Press a key... (Esc cancels, Backspace clears)"])
+        self.keys.subtitle["key"] = "Keyboard: F5"
+        finished("set")
+        self.assertEqual(key_widget.text.shown[-1], "Keyboard: F5")
+        self.assertEqual(key_widget.reflows, 3)    # subtitle indent, prompt, result
+        self.assertEqual(pad_widget.text.shown, ["Press a button... (Esc cancels)"])
+
+    def test_a_busy_capture_ignores_further_clicks_and_callback_errors_are_contained(self):
+        self.page.keybind("Open panel", "open", default_key=75)
+        click = self.widgets[0][2]
+        self.keys.busy = True
+        click()
+        self.assertEqual(self.keys.started, [])
+        self.keys.busy = False
+        self.keys.start_capture = lambda *args: 1 / 0
+        with self.assertLogs("dcmod.menu", "ERROR"):
+            click()
+
+    def test_loose_keybind_declares_the_action_and_removes_both(self):
+        registration = menu.keybind("Open", "open", default_key=75)
+        self.assertEqual(self.keys.registered[0], ("open", {"label": "Open", "default_key": 75, "default_pad": None}))
+        self.assertEqual([p.title for p in menu._pages], ["Demo"])
+        menu._pages[0].build(self.page)
+        self.assertEqual([w[1] for w in self.widgets], ["Keyboard: K"])
+        registration.close()
+        self.assertEqual(menu._pages, [])
+        self.assertEqual(self.keys.registered[-1], ("closed", "open"))
+
 
 class MenuTest(unittest.TestCase):
     def setUp(self):
