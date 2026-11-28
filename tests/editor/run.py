@@ -9,8 +9,9 @@ import subprocess
 import tempfile
 
 
-GOOD = '''from typing import assert_type
-from stubs import BridgeBase, BridgeChild
+GOOD = '''from typing import Callable, assert_type
+from stubs import BridgeBase, BridgeChild, Shapes
+from stubs.hl.types import ArrayObj
 from hlobj import HlArray, HlRef
 from modcore import Event, HookContext, hook, register_hook
 
@@ -57,9 +58,36 @@ def twice(ctx: HookContext[[int], int], value: int) -> int:
 ref = HlRef[int].create(0, 1)
 assert_type(ref.value, int)
 ref.value = 2
+
+shapes = Shapes(None)
+origin = shapes.origin
+if origin is not None:
+    assert_type(origin.x, int)
+    assert_type(origin.y, int)
+moved = shapes.move(origin, lambda value: None)
+if moved is not None:
+    assert_type(moved.label, str | None)
+    assert_type(moved.x, int)
+assert_type(shapes.scale(None, False, None, None), int)
+assert_type(shapes.scale(3, True, "n", 1.5), int)
+shapes.scale(HlRef[int].create(0, 1), None, None, 2)
+shapes.bump(HlRef[int].create(0, 1))
+assert_type(shapes.maybe(1.5), float | None)
+assert_type(shapes.onDone, Callable[[int, str | None], bool] | None)
+shapes.onEvent(lambda value: value)
+shapes.onEvent(print)
+names = shapes.names()
+assert_type(names, ArrayObj | None)
 '''
 
 BAD = {
+    "struct_argument": ('Shapes(None).move(5, lambda value: None)', "reportArgumentType"),
+    "callback_signature": ('Shapes(None).move(None, 5)', "reportArgumentType"),
+    "by_ref_plain_value": ('Shapes(None).bump(5)', "reportArgumentType"),
+    "default_wrong_type": ('Shapes(None).scale("two", None, None, None)', "reportArgumentType"),
+    "struct_field_typo": ('origin = Shapes(None).origin\nif origin is not None:\n    origin.z', "reportAttributeAccessIssue"),
+    "struct_field_type": ('origin = Shapes(None).origin\nif origin is not None:\n    origin.x = "wrong"', "reportAttributeAccessIssue"),
+    "nullable_float": ('Shapes(None).maybe("wrong")', "reportArgumentType"),
     "constructor_type": ('BridgeBase("wrong")', "reportArgumentType"),
     "constructor_arity": ("BridgeBase()", "reportCallIssue"),
     "field_type": ('BridgeBase(1).value = "wrong"', "reportAttributeAccessIssue"),
@@ -123,7 +151,7 @@ def main() -> None:
         (work / "good.py").write_text(GOOD, encoding="utf-8")
         for name, (source, _) in BAD.items():
             (work / f"bad_{name}.py").write_text(
-                "from stubs import BridgeBase\nfrom modcore import Event, HookContext, hook\nfrom hlobj import HlRef\n" + source + "\n",
+                "from stubs import BridgeBase, Shapes\nfrom modcore import Event, HookContext, hook\nfrom hlobj import HlRef\n" + source + "\n",
                 encoding="utf-8",
             )
         # Relative search paths are portable; this config never points at a user's install.

@@ -410,9 +410,69 @@ class StubRendererTests(unittest.TestCase):
 
     def test_no_doc_and_no_debug_info_leaves_a_bare_body(self):
         pyi = self.render_weapon()
-        method = pyi.split("def fire(self, /) -> _T0 | None:", 1)[1]
+        method = pyi.split("def fire(self, /) -> Weapon | None:", 1)[1]
         self.assertNotIn('"""', method.splitlines()[1])
         self.assertIn("...", method)
+
+
+class StubNamingTests(unittest.TestCase):
+    """Readable stub names: real class names, stable `Anon_*` structures, typed refs."""
+
+    @staticmethod
+    def metadata(offset=0, extra_fields=()):
+        # `offset` shifts every type index, as another build of the same game would.
+        i = lambda n: n + offset
+        pad = [{"index": n, "kind": 1} for n in range(offset)]
+        types = pad + [
+            {"index": i(0), "kind": 0},
+            {"index": i(1), "kind": 1},
+            {"index": i(2), "kind": stub_renderer.OBJ, "name": "pr.Level", "super": -1, "fields": [], "methods": [], "bindings": []},
+            {"index": i(3), "kind": stub_renderer.OBJ, "name": "Level", "super": -1, "fields": [
+                {"name": "inner", "type": i(2)}, {"name": "pos", "type": i(5)}, {"name": "Level", "type": i(1)}],
+             "methods": [{"name": "go", "findex": 0, "pindex": 0}], "bindings": []},
+            {"index": i(4), "kind": 14, "param": i(1)},
+            {"index": i(5), "kind": stub_renderer.VIRTUAL, "fields": [
+                {"name": "x", "type": i(1)}, {"name": "y", "type": i(1)}, *extra_fields]},
+            {"index": i(6), "kind": stub_renderer.FUN, "args": [i(3), i(4), i(4), i(5)], "return": i(5)},
+            {"index": i(7), "kind": stub_renderer.FUN, "args": [i(1)], "return": i(0)},
+        ]
+        function = {"findex": 0, "type": i(6), "owner": "Level", "name": "go",
+                    "arg_names": ["by_ref", "defaulted", "point"], "default_args": [2]}
+        return {"code_hash": "abc", "native_type_count": len(types), "types": types, "functions": [function],
+                "constructors": [], "docs": {}}
+
+    def test_conflicting_names_are_qualified_and_everything_else_is_plain(self):
+        files = stub_renderer.Renderer(self.metadata(), {}).render()
+        pyi = files["Level.pyi"]
+        self.assertIn("inner: pr_Level | None", pyi)
+        self.assertIn("from stubs.pr.Level import Level as pr_Level", pyi)
+        self.assertNotIn("_T2", pyi)
+        self.assertNotIn("_Base", pyi)
+
+    def test_by_ref_and_defaulted_parameters_are_distinguished(self):
+        pyi = stub_renderer.Renderer(self.metadata(), {}).render()["Level.pyi"]
+        self.assertIn("by_ref: HlRef[int] | None", pyi)
+        self.assertIn("defaulted: int | HlRef[int] | None", pyi)
+
+    def test_anonymous_structure_names_ignore_type_indexes(self):
+        def names(renderer_files):
+            return sorted(path for path in renderer_files if path.startswith("hl/virtuals/Anon_") and path.endswith(".pyi"))
+        first = names(stub_renderer.Renderer(self.metadata(), {}).render())
+        shifted = names(stub_renderer.Renderer(self.metadata(offset=40), {}).render())
+        self.assertEqual(len(first), 1)
+        self.assertRegex(first[0], r"^hl/virtuals/Anon_x_y_[0-9a-f]{6}\.pyi$")
+        self.assertEqual(first, shifted)
+        other = names(stub_renderer.Renderer(self.metadata(extra_fields=[{"name": "z", "type": 1}]), {}).render())
+        self.assertNotEqual(first, other)
+        self.assertRegex(other[0], r"Anon_x_y_z_[0-9a-f]{6}\.pyi$")
+        body = stub_renderer.Renderer(self.metadata(), {}).render()[first[0]]
+        self.assertIn("Anonymous structure { x: int, y: int }", body)
+
+    def test_member_named_like_a_class_keeps_the_class_reachable(self):
+        pyi = stub_renderer.Renderer(self.metadata(), {}).render()["Level.pyi"]
+        # Field `Level` lives in the class scope, so a reference to pr.Level may not use that spelling.
+        self.assertIn("Level: int", pyi)
+        self.assertNotIn(": Level | None", pyi)
 
 
 if __name__ == "__main__":

@@ -82,9 +82,10 @@ Where hlmod is **harder**, honestly:
 
 - **Discoverability.** Names come from the generated stubs and from decompiling
   the game (`stubs/tool/weap/DashSword.pyi`, crashlink). DCCM's compiled
-  proxies give IntelliSense with real types; hlmod's stubs type many
-  parameters as opaque (`_T83 | None`), so you learn what `InventItem` takes by
-  reading the stub or the game's code.
+  proxies give IntelliSense with real types; hlmod's stubs name classes
+  (`InventItem | None`) and anonymous structures (`Anon_id_kind_..._4a5e81`),
+  but array element types are not recoverable from the bytecode, so you still
+  read the game's code to learn what is inside an `ArrayObj`.
 - **Optional primitives are mostly free.** Plain `None` means "use the
   default", and a plain `bool`/`int`/`float` is boxed for you when the
   parameter is a defaulted primitive or `Null<T>` (see `dcmod.menu`). Only a real

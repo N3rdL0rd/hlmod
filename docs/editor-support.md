@@ -111,6 +111,30 @@ the way it does:
   the bytecode can and can't promise. Haxe's own `Null<T>` wrapper type is
   unwrapped the same way, producing `T | None` rather than a distinct
   wrapper class.
+- **Types are written with their real names.** A parameter that takes an
+  `InventItem` is annotated `InventItem | None`, not an opaque alias. Only when
+  two referenced classes would share a name (`pr.Level` and `Level`) or a class
+  name equals a member of the class being declared, the dependency is spelled
+  with its package prefix (`pr_Level`).
+- **Anonymous structures are named after their fields.** An HL virtual such as
+  `{ x: Int, y: Int }` has no Haxe class name, so it becomes a class
+  `stubs.hl.virtuals.Anon_x_y_<hash>`: the first (at most four) field names,
+  plus a six-hex-digit hash of the field names and types. The name depends only
+  on the structure, never on HL type indexes, so it stays the same across
+  builds of the same game as long as the shape is unchanged. The class lists
+  every field and its docstring shows the whole shape (`Anonymous structure {
+  x: int, y: int }`). Two structurally identical but distinct HL types share a
+  stem; the second gets an `_<index>` suffix.
+- **Optional primitives are typed by what the callee accepts.** A real
+  by-reference `hl.Ref<T>` parameter is `HlRef[T] | None`. A parameter declared
+  with a default (`x:Int = 5`, compiled to `ref<i32>`) is
+  `int | HlRef[int] | None`: the generator asks the same bytecode question the
+  runtime asks (`hlmod_is_default_box`), so plain Python values are advertised
+  only where they are accepted. `Dynamic` parameters (callbacks included) stay
+  `Any`.
+- **Array element types are not recoverable.** HL arrays carry no static
+  element type, so `Array<T>` is `ArrayObj`/`ArrayDyn` and `hl.NativeArray<T>`
+  is `HlArray[Any]`; use a [typing overlay](#typing_overlaysjson) to narrow one.
 - **Haxe doc comments come along for the ride, when available.** If a
   `haxe_docs.json` file is present (checked in the working directory, in
   `mods/`, and under `std_doc/`), field and method doc comments are threaded
