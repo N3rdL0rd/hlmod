@@ -178,6 +178,18 @@ A native (or bytecode) function taking a pointer to a caller variable
 for the duration of the call only, using the same lease mechanism for both
 hook paths. See [By-reference parameters](./mods-hooks-events.md#by-reference-parameters).
 
+## Many arguments
+
+Hooks accept up to 64 parameters: a function with 12 or 24 arguments is hooked
+exactly like one with two, the callback receives every argument and `call_next`
+forwards them (`tests/harmony` covers both). Calling such a function from
+Python is not limited to nine arguments any more either; the VM-side
+marshalling arrays (`hl_call_method`/`hl_dyn_call` in `std/fun.c`, the JIT's
+`callback_c2hl` and wrapper call in `jit.c`) hold 64. The JIT also emits the
+closure-call and virtual-method-call sequences with near jumps, because compiled
+Haxe calling a closure with a dozen arguments overflowed the short jump over
+the argument setup and failed to JIT at all.
+
 ## See also
 
 - [Known issues](./known-issues.md) for the x86-64-only limitation stated as

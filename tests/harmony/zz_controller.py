@@ -278,4 +278,42 @@ def verify(context: HookContext[[], None]) -> None:
     assert calls == ["outer-before", "outer-after"], calls
     assert real_time != 12345.5 and real_time > 1e9, real_time
 
+    wide_hook_checks()
     print("HARMONY_FIXTURE_OK", flush=True)
+
+
+def wide_hook_checks():
+    """Hooks on functions with more than nine arguments see every argument and can forward them."""
+    from stubs import Calculator as Calc
+
+    for count in (12, 24):
+        seen = []
+
+        def wide_hook(context, *args, count=count):
+            seen.append(args)
+            assert len(args) == count
+            # The compiled Haxe caller (checkWide) and Python callers both go through here.
+            return "<" + context.call_next(101, *args[1:]) + ">"
+
+        registration = register_hook(f"$Calculator.wide{count}", wide_hook)
+        values = []
+        for i in range(count):
+            kind = i % 12
+            if kind == 0: values.append(i * 3 + 1)
+            elif kind in (1, 7): values.append(i + 0.5)
+            elif kind in (2, 9): values.append(i % 2 == 0)
+            elif kind in (3, 10): values.append(f"s{i}")
+            elif kind == 4 or kind == 11: values.append((1 << 32) + i)
+            elif kind == 5: values.append(Calc(i))
+            elif kind == 6: values.append(None if i % 4 == 2 else i)
+            else: values.append(i * 3 + 1)
+        result = hlmod.call(hlmod.findex_for_name(f"$Calculator.wide{count}"), tuple(values))
+        text = ["null" if v is None else (str(v).lower() if isinstance(v, bool) else str(v.total) if isinstance(v, Calc) else str(v)) for v in values]
+        text[0] = "101"
+        assert result == "<" + "|".join(text) + ">", result
+        assert len(seen) == 1 and seen[0][0] == 1 and seen[0][3] == "s3", seen
+        # Stay registered: HarmonyFixture.main calls both again from compiled Haxe (checkWide).
+        WIDE_REGISTRATIONS.append(registration)
+
+
+WIDE_REGISTRATIONS: list = []

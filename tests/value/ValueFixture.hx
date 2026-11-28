@@ -32,6 +32,7 @@ class ValueFixture {
 
     static function pythonChecks(choice:ValueChoice, record:Dynamic, child:ValueChild):Void {}
     static function gcChecks(child:ValueChild):Void {}
+    static function wideChecks():Void {}
     static function pythonRef():hl.Ref<Int> { var storage = 0; return storage; }
     static function pythonRefChecks(value:hl.Ref<Int>):Void {}
     static function echoChoice(value:ValueChoice):ValueChoice { return value; }
@@ -137,6 +138,7 @@ class ValueFixture {
         var fromPython = pythonBytes();
         check(bytesTotal(fromPython, 3) == 6, "Python-allocated bytes not visible in HL");
         stackRefChecks();
+        wideChecks();
         Sys.println("VALUE_FIXTURE_OK");
     }
 }
