@@ -8,6 +8,7 @@ from ._events import Event, mods_loaded, shutting_down
 from ._harmony import patch, postfix_hook, prefix_hook
 from ._hooks import HookContext, SkippedHook, UnhookableTarget, hook, register_hook, skipped_hooks
 from ._logging import get_logger
+from ._uncaught import configure as configure_uncaught
 from ._lifecycle import (
     Mod,
     ModError,

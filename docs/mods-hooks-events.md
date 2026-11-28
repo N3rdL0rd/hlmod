@@ -402,6 +402,16 @@ def no_scores(context): ...
   detail, optional)`) and the REPL's `skipped` command. Unloading or reloading
   a mod drops its records, so a hook that registers on reload leaves the report.
 
+A hook with `safe=False`, a Python subclass override or a
+`make_callback` closure that Haxe calls is not covered by `safe` (event
+subscribers and scheduler callbacks are caught and logged by their dispatcher): its exception
+is thrown into the game as an HL exception. hlmod logs the full Python traceback
+and HL stack first, then follows `on_uncaught_error` (`propagate`, `exit` or
+`continue`) and arms a watchdog if the game's own handler never returns; see
+[Uncaught Python errors inside the game](./known-issues.md#uncaught-python-errors-inside-the-game).
+An error that Python receives (Python called Haxe, which called back into a
+failing callback) is an ordinary `RuntimeError` with the traceback in its message.
+
 ### By-reference parameters
 
 A parameter declared `hl.Ref<T>` - also how the compiler passes an optional
