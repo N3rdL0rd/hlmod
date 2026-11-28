@@ -8,7 +8,8 @@ sidebar_position: 6
 installer does - download a build, install it into a game directory, remember where you put it - plus one thing the GUI
 doesn't: scaffolding a starter mod project against any install it knows about. It exists mostly so you never have to open
 a file browser to make a mod. `hlmod-sdk install`, then `hlmod-sdk new`, and you have a project with working editor
-intellisense before you've written a line of Python.
+intellisense before you've written a line of Python; `hlmod-sdk pack` and `hlmod-sdk install-mod` turn that project into
+a checked, distributable archive and install one into a game.
 
 The interesting bit isn't the CLI itself, it's that it *isn't* a reimplementation of the [graphical installer](./installation.md).
 `installer/main.py` (the Qt GUI) imports `install()` straight out of `hlmod_sdk.installer` and runs it on a background
@@ -121,7 +122,7 @@ If nothing is registered yet it prints a hint to run `hlmod-sdk install` first a
 ## `hlmod-sdk new`
 
 ```sh
-hlmod-sdk new <name> [--install SELECTOR] [--dir PATH]
+hlmod-sdk new <name> [--install SELECTOR] [--dir PATH] [--template NAME]
 ```
 
 `name` becomes the mod's id after slugification: anything that isn't `[a-zA-Z0-9_]` becomes an underscore, leading
@@ -138,29 +139,51 @@ every candidate so you can pick.
 `--dir PATH` sets the output directory; it defaults to `./<name>` under the current working directory. The directory
 must not already exist - `hlmod-sdk new` refuses to write into (or silently merge with) an existing folder.
 
+`--template NAME` picks what to generate (default `basic`); see [Templates](#templates).
+
 ```sh
 hlmod-sdk new my_mod
 hlmod-sdk new my_mod --install 2
 hlmod-sdk new my_mod --install deadcells --dir ~/projects/my_mod
+hlmod-sdk new my_sword --template weapon
 ```
 
-## What gets generated
+## Templates
 
-Three files, all written by `hlmod_sdk/scaffold.py`:
+Each template is a directory of files under `sdk/hlmod_sdk/templates/<name>/` (shipped in the wheel). `{mod_id}`,
+`{mod_title}`, `{MOD_ID}` and a few other tokens are substituted in file contents and file names; nothing else is
+touched, so the Python in a template is real Python. Every template renders to a `README.md` with the **exact run command
+for the target install**, a `pyrightconfig.json`, and a mod whose `MOD_INFO` has a `version` and the right
+`dependencies`:
 
-**`<mod_id>.py`** - the starter mod itself:
+| `--template` | layout | `dependencies` | what it shows |
+|---|---|---|---|
+| `basic` (default) | `<id>.py` | none | `MOD_INFO` and `initialize()` |
+| `weapon` | `<id>/__init__.py`, `<id>/assets/` | `dcmod>=0.2`, `heaps>=0.3` | a Dead Cells weapon: a `DashSword` subclass, `dcmod.weapons.define`, a `/give<id>` console command, and a `heaps.add_overlay_dir` assets directory (modelled on [the custom-weapon tutorial](./tutorial-custom-weapon.md)) |
+| `data` | `<id>.py` | `dcmod>=0.2`, `heaps>=0.3` | a data-only mod: `data.modify` and a `heaps.cdb` path edit (`strikeChain[0].power[0]`) on `data.cdb`, and a text added with `lang.add` in two languages and shown with `lang.key` (see [data](./dcmod-data.md)) |
+| `menu` | `<id>.py` | `dcmod>=0.2` | an `Options > Mods` page with a toggle, a slider and a choice, bound to a `Settings` object stored with `modcore.config` (see [the menu](./dcmod-menu.md)) |
+| `patch` | `<id>/__init__.py`, `<id>/patches/example.hlpatch` | none | a [bytecode patch](./bytecode-patches.md) with an `expect:` fingerprint (checked against the real Dead Cells bytecode) and a commented edit-mode version. Patches are only found in a package directory, hence the layout |
+| `hook` | `<id>.py` | `dcmod>=0.2` | `@hook`, `@postfix_hook` and an `events.hero_damaged` subscriber, with `safe` and `optional` explained in comments and the README (see [hooks](./mods-hooks-events.md#hooks-that-cannot-take-the-game-down-safe-and-optional)) |
 
-```python
-MOD_INFO = {"id": "my_mod", "dependencies": []}
+The Dead Cells templates name `hlboot.dat` in their run command; `basic` leaves `<game>.hl`. The weapon and hook
+templates type-check cleanly with pyright against a real install's generated stubs
+(`sdk/tests/test_templates.py` runs pyright on every rendered template when it is installed and a mods directory with
+Dead Cells stubs is available: `HLMOD_STUB_MODS=/path/to/mods`, default `/tmp/dcrun/mods`).
 
+A template project is not a copy of the game's `mods/` folder: keep it in its own directory and load it with
+`HLMOD_EXTRA_MODS`, which is exactly what the generated README's command does:
 
-def initialize() -> None:
-    print("[my_mod] loaded")
+```sh
+cd "/home/user/games/deadcells" && HLMOD_EXTRA_MODS="/home/user/projects/my_sword" ./run_hlmod.sh hlboot.dat
 ```
 
-**`pyrightconfig.json`** - points a type checker at the target install's `mods/` directory so `from stubs...`,
-`from modcore import ...`, and `import hlmod` all resolve without copying anything or running a generator step. See
-[Editor support](./editor-support.md) for what that buys you once generated proxy `.pyi` stubs are in the picture:
+(on Windows installs the README gives `cd /d "..." && set "HLMOD_EXTRA_MODS=..." && run_hlmod.bat hlboot.dat`).
+Keeping the project separate means `git status` in your mod repo never has to think about the rest of the game's files, and
+reinstalling or updating hlmod never touches your project.
+
+`pyrightconfig.json` points a type checker at the target install's `mods/` directory so `from stubs...`,
+`from modcore import ...`, and `import hlmod` all resolve without copying anything or running a generator step; it
+includes `<id>.py` (or the `<id>` package). See [Editor support](./editor-support.md):
 
 ```json
 {
@@ -171,19 +194,151 @@ def initialize() -> None:
 }
 ```
 
-**`README.md`** - a short explanation of the two things you'd otherwise have to remember: that editor support comes
-from the generated `pyrightconfig.json`, and that this project is meant to be loaded *without* copying it into the
-game's own `mods/` folder - point `HLMOD_EXTRA_MODS` at this directory instead and launch the install's own launcher
-script as usual:
+:::note
+A name that slugifies to a leading digit (`3cool` → `_3cool`) is a valid Python module name, but the mod loader
+skips names starting with `_`, so `hlmod-sdk pack` refuses it. Start mod ids with a letter.
+:::
+
+## `hlmod-sdk pack`
 
 ```sh
-HLMOD_EXTRA_MODS="/home/user/projects/my_mod" "/home/user/games/deadcells/run_hlmod.sh" deadcells.hl
+hlmod-sdk pack [DIR] [-o out.zip] [--mod NAME] [--pak] [--strip] [--build SHA256] [--install SELECTOR] [--install-after]
 ```
 
-(the README picks `run_hlmod.bat` instead of `run_hlmod.sh` automatically when the target install's recorded build
-type starts with `Windows`). Keeping the project directory separate from the game's `mods/` folder means `git status`
-in your mod repo never has to think about the rest of the game's files, and reinstalling or updating hlmod never
-touches your project.
+Packages the mod project in `DIR` (default `.`) as `<id>-<version>.hlmod.zip` (in the current directory unless `-o`
+says otherwise). `DIR` is a project directory holding `<id>.py` or `<id>/__init__.py` (or the package directory itself).
+Nothing is imported: `MOD_INFO` is read with the same literal parser the runtime uses
+(`hlmod-hl/python/mod_sorter.py`, loaded by path; a built wheel carries a copy), so a mod that needs the game still
+packs anywhere.
+
+**Validation** runs first and reports *every* problem at once, then exits 1 without writing anything:
+
+* `MOD_INFO` is a literal dictionary; `id` is a valid slug (letters, digits, `_`, starting with a letter; not `hlmod` or
+  `stubs`) and equals the module file / package directory name; `version` is present and parses with the
+  [version grammar](./mods-hooks-events.md); every `dependencies` entry parses (`dcmod>=0.2,<1`, `?optional`,
+  `hlmod>=0.0.1a`), none depends on the mod itself or lists an id twice; `name`, `description`, `license` are strings and
+  `authors` a string or list.
+* every `.py` file compiles (syntax only; nothing is executed).
+* no `__pycache__`, `.pyc`, `.git`, `.idea`, `.vscode`, `*.swp`, `*~`, `.DS_Store`... in the package, and no symbolic links.
+  `--strip` leaves junk out instead of failing (handy after running the game against the project, which creates `__pycache__`).
+* every `patches/*.hlpatch` parses with `modcore._patches.format.parse` (header keys, `expect:` format, edit-mode steps,
+  non-empty body), patch ids are unique, and no `.hlpatch` sits outside `<id>/patches/` where it would never load. The
+  parser comes from a hlmod checkout or from `--install`'s `mods/modcore/_patches`; with neither, packing continues with
+  a warning that patches were not validated.
+* `--build` digests (and an optional `MOD_INFO["builds"]` list) are lowercase hex sha256.
+
+**`--pak`** additionally builds `<id>/res.pak` from `<id>/assets/` with the pure-Python `heaps.pak` writer (`tools/res.py pak
+pack`), in strict mode, so an archive the game could not load (any entry or the total over 2 GiB - 1) is a packing
+error. The loose `assets/` files stay in the archive too; the pak is for mods that mount it themselves.
+
+**`--install-after`** runs `install-mod` on the result.
+
+Single-file mods cannot ship `patches/` or `assets/` (they have nowhere to live in `mods/`): move the mod into a package
+directory. Packing the same files twice gives byte-identical archives (fixed timestamps, sorted entries).
+
+### Archive layout and manifest
+
+A plain zip whose paths mirror the `mods/` directory it installs into:
+
+```
+hlmod-mod.json            manifest
+<id>.py                   single-file mod, or
+<id>/__init__.py          package mod
+<id>/patches/*.hlpatch
+<id>/assets/...
+<id>/res.pak              only with --pak
+```
+
+`hlmod-mod.json` (schema version 1) is generated, never hand-written:
+
+```json
+{
+  "schema_version": 1,
+  "id": "my_sword",
+  "name": "My Sword",
+  "version": "0.1.0",
+  "description": "A custom Dead Cells weapon.",
+  "authors": [],
+  "license": "",
+  "dependencies": ["dcmod>=0.2", "heaps>=0.3"],
+  "hlmod": "",
+  "builds": [],
+  "kind": "package",
+  "files": {
+    "my_sword/__init__.py": {"sha256": "…", "size": 1433}
+  },
+  "pack_tool": {"name": "hlmod-sdk", "version": "0.2.0"}
+}
+```
+
+`hlmod` is the combined constraint of a `hlmod>=...` entry in `dependencies` (empty when the mod states none);
+`builds` lists the game bytecode sha256 digests the mod is known to work with (empty = unrestricted; informational,
+shown to humans, not enforced by the loader); `files` hashes every shipped file.
+
+## `hlmod-sdk install-mod`, `list-mods`, `remove-mod`
+
+```sh
+hlmod-sdk install-mod <archive|dir> [--install SELECTOR] [--force] [--hlmod-version V]
+hlmod-sdk list-mods [--install SELECTOR]
+hlmod-sdk remove-mod <id> [--install SELECTOR] [--force]
+```
+
+`--install` selects the target as for `new` (omit it with one registered install). `SOURCE` is a `.hlmod.zip`, an
+unpacked archive directory (one with `hlmod-mod.json`), or a mod project (validated and packed in memory). There is
+**no remote registry or Workshop**: archives are files you hand around.
+
+`install-mod` only ever writes `mods/<id>` or `mods/<id>.py` and the ledger `mods/.hlmod-installed.json`. In order:
+
+1. **Safe staging.** The archive is extracted into a temporary directory inside `mods/` (so the final step is a
+   same-filesystem rename). Absolute paths, `..`, backslashes, drive letters, symbolic links, encrypted or duplicate
+   members, members the manifest does not list, and files outside `<id>/` or `<id>.py` are all refused; sizes are
+   enforced while streaming (a lying header cannot write more than the manifest allows) and a 4 GiB total is refused.
+2. **Manifest check.** The manifest is validated (id, version and dependency grammar, file entries) and every file's
+   sha256 must match.
+3. **Overwrite policy.** An installed mod with the same id is replaced only if it is the same version we installed, or
+   with `--force`. A mod you placed by hand (not in the ledger) or one whose id is defined in a differently named
+   file is never silently overwritten (the latter never, even with `--force`: remove or rename it yourself).
+4. **Requirements.** The new mod is dropped into the set of installed mods and the runtime's own resolver
+   (`mod_sorter.resolve`) runs on the result, so you get the loader's exact verdicts. If the new mod, or any installed
+   mod, would be skipped because of it, nothing is installed and the error is the loader's report:
+
+   ```
+   error: cannot install 'needy' 1.0.0; with it installed:
+   1 mod(s) skipped because their requirements are not met:
+     mod 'needy' 1.0.0 (needy):
+       - needs absent>=1 which is not installed
+       - needs dcmod>=0.5 but dcmod 0.2.0 is installed; update dcmod
+   ```
+
+   That covers missing dependencies, version conflicts, cycles and an upgrade that breaks a dependent
+   (`needs lib<2 but lib 2.0.0 is installed`). Optional dependencies only produce a note. The SDK does not know an
+   install's hlmod version (the registry records a commit): pass `--hlmod-version 0.0.1a` to check an `hlmod>=...`
+   requirement, otherwise it prints a note that the constraint was not checked.
+5. **Atomic swap.** An existing version is moved aside, the staged mod is renamed into place and the ledger is written
+   (atomically, via a temporary file); any failure rolls the old files back. A failed install leaves no partial files
+   and no temporary directories.
+
+`list-mods` prints every mod in `mods/`, marking which ones hlmod-sdk installed (from the ledger). `remove-mod` removes only
+mods recorded in the ledger (it will not touch `dcmod`, `modcore` or anything you put there by hand), refuses while an
+installed mod requires it unless `--force`, and never follows a ledger path that is not exactly `<id>` or `<id>.py`.
+
+The ledger, `mods/.hlmod-installed.json` (schema version 1):
+
+```json
+{
+  "schema_version": 1,
+  "mods": {
+    "my_sword": {
+      "version": "0.1.0", "path": "my_sword", "kind": "package",
+      "installed_at": "2026-09-10T18:04:22+00:00", "source": "my_sword-0.1.0.hlmod.zip",
+      "dependencies": ["dcmod>=0.2", "heaps>=0.3"],
+      "files": {"my_sword/__init__.py": "<sha256>"}, "manifest_sha256": "<sha256>"
+    }
+  }
+}
+```
+
+A corrupt ledger is reported and left alone, never overwritten.
 
 ## The install registry
 
@@ -221,6 +376,7 @@ separate "import" step, no keeping two lists in sync, because there was only eve
 
 ## See also
 
+- [External mods](./external-mods.md) - developing a mod outside the game's `mods/` directory, and shipping it.
 - [Installation](./installation.md) - the graphical and manual installation paths that `hlmod-sdk install` automates over.
 - [Editor support](./editor-support.md) - what the generated `pyrightconfig.json` actually gets you once proxy
   `.pyi` stubs exist for a mod's target types.
