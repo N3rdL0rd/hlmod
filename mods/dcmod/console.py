@@ -282,6 +282,18 @@ def _hook_handle_key(context: HookContext[[Any, Any], None], this: Any, event: A
     context.call_next(this, event)
 
 
+@hook("h2d.Console.show", optional=True, safe=True)
+def _hook_show(context: HookContext[[Any], None], this: Any) -> None:
+    """The game's console fades its log text out a few seconds after the last
+    line and then never shows it again until a new line arrives, so opening the
+    console afterwards shows an empty log. Bring the history back on open."""
+    context.call_next(this)
+    text = this.logTxt
+    if text is not None:
+        text.set_visible(True)
+        text.alpha = 1.0
+
+
 # -- logger routing -----------------------------------------------------------
 
 _LEVEL_COLORS = ((logging.ERROR, _RED), (logging.WARNING, _YELLOW), (logging.INFO, _WHITE),
