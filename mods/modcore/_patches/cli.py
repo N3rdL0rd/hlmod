@@ -34,10 +34,14 @@ def cmd_check(args) -> int:
     crashlink = import_crashlink(args.mods)
     active, results = resolve(_specs(args), read_config())
     code = _load_code(crashlink, args.bytecode)
-    results += apply(code, active)
+    results += apply(code, active, diffs=True)
     width = max((len(r.id) for r in results), default=2)
     for result in sorted(results, key=lambda r: r.id):
         print(f"{result.status:<10} {result.id:<{width}}  {result.target}  {result.reason}")
+        if result.diff:
+            print("\n".join("    " + line for line in result.diff.splitlines()))
+        if result.suggest:
+            print(f"    add to the header to pin what it matched: {result.suggest}")
     return 0 if all(r.ok for r in results) else 1
 
 
@@ -70,6 +74,32 @@ def cmd_fingerprint(args) -> int:
     return 0
 
 
+def cmd_dump(args) -> int:
+    """Print a function's ops with indices and names, to write edit patches against."""
+    crashlink = import_crashlink(args.mods)
+    from crashlink.asm import function_to_hlasm
+
+    from .edits import FunctionModel
+    from .engine import EngineContext
+    code = _load_code(crashlink, args.bytecode)
+    symbols = Symbols(code)
+    index = symbols.function(args.target)
+    function = code.fn(index)
+    model = FunctionModel.parse(function_to_hlasm(code, function))
+    context = EngineContext(code, symbols, function)
+    print(f"target: {args.target}   (f@{index} in this build)")
+    print(f"expect: {symbols.fingerprint(function_to_hlasm(code, function))}")
+    for line in model.pre:
+        print(line.rstrip())
+    registers = " ".join(f"reg{n}={name}" for name, n in sorted(context.names.items(), key=lambda item: item[1]))
+    if registers:
+        print(f"    # named registers: {registers}")
+    print("    .ops")
+    for line in model.listing(True, describe=context.describe):
+        print(line)
+    return 0
+
+
 def cmd_reset(args) -> int:
     cache.reset()
     print(f"cleared the launch guard in {cache.cache_dir()}")
@@ -93,6 +123,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("target")
     p.add_argument("--show", action="store_true", help="also print the function as hlasm")
     p.set_defaults(func=cmd_fingerprint)
+    p = sub.add_parser("dump", help="print a function's ops with indices, for writing edit patches")
+    p.add_argument("bytecode")
+    p.add_argument("target")
+    p.set_defaults(func=cmd_dump)
     p = sub.add_parser("reset", help="clear the launch guard / quarantine")
     p.set_defaults(func=cmd_reset)
     args = parser.parse_args(argv)

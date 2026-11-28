@@ -6,6 +6,7 @@
     requires:  optional                # optional (default) | required
     supersedes: [other.patch.id]
     note:      what and why
+    mode:      replace                 # replace (default) | edit: see edits.py
     ---
     .regs @type(libs.Delayer) @prim(i32) ...
     .ops
@@ -26,8 +27,9 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-KEYS = {"id", "target", "expect", "requires", "supersedes", "note"}
+KEYS = {"id", "target", "expect", "requires", "supersedes", "note", "mode", "expect-ops", "priority"}
 REQUIRES = ("optional", "required")
+MODES = ("replace", "edit")
 _ID = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
@@ -48,6 +50,10 @@ class PatchSpec:
     mod: str | None = None
     body_line: int = 1  # 1-based line of the body's first line in `source`
     raw: str = field(default="", repr=False)
+    mode: str = "replace"  # replace: the body is a whole function; edit: the body is a list of edit steps
+    expect_ops: tuple[str, ...] = ()  # edit mode: hashes of the matched op windows, one per match step
+    priority: int = 0  # edit mode: lower applies first (ties by id)
+    steps: tuple = ()  # edit mode: the parsed `edits.Step`s
 
 
 def _list(value: str) -> tuple[str, ...]:
@@ -91,13 +97,32 @@ def parse(text: str, source: str, mod: str | None = None) -> PatchSpec:
     expect = header.get("expect") or None
     if expect is not None and not re.fullmatch(r"sha1:[0-9a-f]{40}", expect):
         raise PatchFormatError(f"{source}: expect must look like `sha1:<40 hex digits>`, got {expect!r}")
+    mode = header.get("mode", "replace").lower()
+    if mode not in MODES:
+        raise PatchFormatError(f"{source}: mode must be one of {MODES}, got {mode!r}")
+    expect_ops = _list(header.get("expect-ops", ""))
+    for entry in expect_ops:
+        if not re.fullmatch(r"sha1:[0-9a-f]{40}", entry):
+            raise PatchFormatError(f"{source}: expect-ops entries must look like `sha1:<40 hex digits>`, got {entry!r}")
+    try:
+        priority = int(header.get("priority", "0"))
+    except ValueError:
+        raise PatchFormatError(f"{source}: priority must be an integer, got {header['priority']!r}") from None
+    if mode != "edit":
+        for key in ("expect-ops", "priority"):
+            if key in header:
+                raise PatchFormatError(f"{source}: `{key}:` only applies to `mode: edit` patches")
     body = "\n".join(lines[body_start:])
     if not body.strip():
-        raise PatchFormatError(f"{source}: the hlasm body is empty")
+        raise PatchFormatError(f"{source}: the {'edit' if mode == 'edit' else 'hlasm'} body is empty")
+    steps: tuple = ()
+    if mode == "edit":
+        from .edits import parse_steps
+        steps = tuple(parse_steps(body, source, body_start + 1))
     return PatchSpec(
         id=header["id"], target=header["target"], body=body, source=source, expect=expect, requires=requires,
         supersedes=_list(header.get("supersedes", "")), note=header.get("note", ""), mod=mod,
-        body_line=body_start + 1, raw=text,
+        body_line=body_start + 1, raw=text, mode=mode, expect_ops=expect_ops, priority=priority, steps=steps,
     )
 
 
