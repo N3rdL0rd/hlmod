@@ -22,13 +22,13 @@ instead of being silently dropped.
 from __future__ import annotations
 
 import json
-import os
 import weakref
 from collections.abc import Iterator, MutableMapping
 from pathlib import Path
 from typing import Any
 
 from ._events import shutting_down
+from ._fsutil import replace_file
 from ._lifecycle import Registration, current_mod
 
 _root = Path("hlmod_data")
@@ -108,7 +108,7 @@ class Store(MutableMapping[str, Any]):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_name(self.path.name + ".tmp")
         temporary.write_text(text, encoding="utf-8")
-        os.replace(temporary, self.path)
+        replace_file(temporary, self.path)
         self._written = text
         return True
 
