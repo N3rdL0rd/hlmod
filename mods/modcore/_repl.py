@@ -20,7 +20,7 @@ from . import _hooks, _lifecycle
 
 _PROMPT = ">>> "
 _CONTINUATION_PROMPT = "... "
-_BANNER = "hlmod REPL. Type Python, or one of: help, mods, hooks.\n"
+_BANNER = "hlmod REPL. Type Python, or one of: help, mods, hooks, skipped.\n"
 
 
 class _Connection:
@@ -55,10 +55,21 @@ def _list_hooks() -> str:
     return "".join(lines)
 
 
+def _list_skipped() -> str:
+    records = _hooks.skipped_hooks()
+    if not records:
+        return "(no optional hooks skipped)\n"
+    return "".join(
+        f"mod={record.mod_id or '<unowned>'} target={record.target} reason={record.reason}\n"
+        for record in records
+    )
+
+
 _COMMANDS = {
-    "help": lambda: "Commands: help, mods, hooks. Anything else is evaluated as Python.\n",
+    "help": lambda: "Commands: help, mods, hooks, skipped. Anything else is evaluated as Python.\n",
     "mods": _list_mods,
     "hooks": _list_hooks,
+    "skipped": _list_skipped,
 }
 
 

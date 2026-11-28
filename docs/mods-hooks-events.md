@@ -389,7 +389,13 @@ def no_scores(context): ...
 - **`optional=True`** - a target the loaded game does not have is logged and
   skipped instead of raising at import. Use it for version-sensitive game
   functions, so one missing function disables one feature rather than aborting
-  startup.
+  startup. Each skip is logged as it happens, and once all mods have loaded
+  (`finish_loading`) one consolidated warning lists every skipped hook grouped by
+  mod, with the reason (function not found, unhookable ref parameter, or the
+  error). Nothing is logged when nothing was skipped. The same data is
+  `modcore.skipped_hooks()` (a tuple of `SkippedHook(mod_id, target, reason,
+  detail, optional)`) and the REPL's `skipped` command. Unloading or reloading
+  a mod drops its records, so a hook that registers on reload leaves the report.
 
 Independently of both flags, `register_hook` refuses a target Python cannot
 receive: a function with an optional/nullable primitive parameter

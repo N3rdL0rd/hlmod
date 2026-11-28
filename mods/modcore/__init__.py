@@ -6,7 +6,7 @@ from pathlib import Path
 from . import config, scheduler, storage
 from ._events import Event, mods_loaded, shutting_down
 from ._harmony import patch, postfix_hook, prefix_hook
-from ._hooks import HookContext, UnhookableTarget, hook, register_hook
+from ._hooks import HookContext, SkippedHook, UnhookableTarget, hook, register_hook, skipped_hooks
 from ._logging import get_logger
 from ._lifecycle import (
     Mod,
@@ -29,10 +29,10 @@ MOD_INFO = {
 }
 
 __all__ = [
-    "Event", "HookContext", "Mod", "ModError", "Registration", "UnhookableTarget", "config", "current_mod",
+    "Event", "HookContext", "Mod", "ModError", "Registration", "SkippedHook", "UnhookableTarget", "config", "current_mod",
     "finish_loading", "get_logger", "hook", "load_all_stubs", "load_mod", "mods_loaded",
     "patch", "postfix_hook", "prefix_hook", "register_hook", "reload_mod",
-    "scheduler", "shutdown", "shutting_down", "storage", "unload_mod",
+    "scheduler", "shutdown", "shutting_down", "skipped_hooks", "storage", "unload_mod",
 ]
 
 

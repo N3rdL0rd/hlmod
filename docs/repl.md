@@ -14,7 +14,7 @@ Connect with anything that speaks raw TCP - `nc 127.0.0.1 4711`, a `telnetlib` s
 
 ```
 $ nc 127.0.0.1 4711
-hlmod REPL. Type Python, or one of: help, mods, hooks.
+hlmod REPL. Type Python, or one of: help, mods, hooks, skipped.
 >>> 1 + 1
 2
 >>> import hlmod
@@ -46,6 +46,7 @@ A handful of shorthand commands are checked before a line is handed to the inter
 | `help` | The list of shorthand commands |
 | `mods` | Every loaded mod, its lifecycle state, and its dependencies |
 | `hooks` | Every registered native hook: function index, priority, owning mod, and the callback itself |
+| `skipped` | Every `optional=True` hook that was skipped because its target is missing or unhookable: owning mod, target, reason |
 
 These read `modcore`'s own internal registries directly (the mod table in `_lifecycle`, the hook chain table in `_hooks`), so what you see is exactly the live state the framework is operating on, not a snapshot or an approximation.
 
