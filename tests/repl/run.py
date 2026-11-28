@@ -145,6 +145,8 @@ def main() -> None:
         raise SystemExit(f"ReplFixture exited with status {returncode}:\n{output}")
     if "Bye!" not in output:
         raise SystemExit(f"ReplFixture did not shut down cleanly:\n{output}")
+    if "did not stop" in output:
+        raise SystemExit(f"REPL connection thread had to be abandoned at shutdown:\n{output}")
     if elapsed > FIXTURE_SLEEP_SECONDS + 10.0:
         raise SystemExit(f"Shutdown with an idle REPL client took too long ({elapsed:.1f}s)")
     print("REPL_SHUTDOWN_OK", flush=True)
