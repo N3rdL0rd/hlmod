@@ -1,0 +1,78 @@
+"""dcmod's own user-visible strings, in English and French.
+
+`T(name)` is the lazy reference used by `dcmod.menu` / `dcmod.console`; the
+English text here is both its default and the `en` table. Settings pages are
+keyed `DCMOD_SETTING_<NAME>` (label) and `DCMOD_SETTING_<NAME>_DOC`
+(description); their English text comes from the setting itself, so only
+other languages list them.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from dcmod import lang
+
+EN: dict[str, str] = {
+    "DCMOD_PAGE_TITLE": "dcmod",
+    "DCMOD_PAGE_DESCRIPTION": "Core library settings",
+    "MENU_MODS_TITLE": "Mods",
+    "MENU_MODS_ONE": "{count} mod page",
+    "MENU_MODS_MANY": "{count} mod pages",
+    "MENU_PAGE_FAILED": "This page failed to build; see the log.",
+    "CONSOLE_USAGE": "usage: {usage}",
+    "CONSOLE_UNCLOSED_QUOTE": "/{name}: unclosed {quote} quote, the rest of the line is one argument",
+    "CONSOLE_NOT_FOUND": 'Command not found "{name}"',
+    "CONSOLE_ERR_NOT_INT": "{value} is not an integer",
+    "CONSOLE_ERR_NOT_NUMBER": "{value} is not a number",
+    "CONSOLE_ERR_NOT_BOOL": "{value} is not a boolean (use true/false, yes/no, on/off or 1/0)",
+    "CONSOLE_ERR_NOT_ONE_OF": "{value} is not one of: {choices}",
+    "CONSOLE_ERR_UNKNOWN_OPTION": "unknown option {option} (options: {known}; "
+                                  "put -- before an argument that starts with --)",
+    "CONSOLE_ERR_NEEDS_VALUE": "{option} needs a value ({type})",
+    "CONSOLE_ERR_MISSING": "missing {names}",
+    "CONSOLE_ERR_TOO_MANY": "too many arguments (takes {takes}, got {got}; unexpected: {extra})",
+}
+
+# Machine-assisted, needs review by a native speaker.
+FR: dict[str, str] = {
+    "DCMOD_PAGE_DESCRIPTION": "Réglages de la bibliothèque de base",
+    "MENU_MODS_TITLE": "Mods",
+    "MENU_MODS_ONE": "{count} page de mod",
+    "MENU_MODS_MANY": "{count} pages de mods",
+    "MENU_PAGE_FAILED": "Cette page n'a pas pu être construite ; voir le journal.",
+    "CONSOLE_USAGE": "usage : {usage}",
+    "CONSOLE_UNCLOSED_QUOTE": "/{name} : guillemet {quote} non fermé, le reste de la ligne forme un seul argument",
+    "CONSOLE_NOT_FOUND": 'Commande introuvable « {name} »',
+    "CONSOLE_ERR_NOT_INT": "{value} n'est pas un entier",
+    "CONSOLE_ERR_NOT_NUMBER": "{value} n'est pas un nombre",
+    "CONSOLE_ERR_NOT_BOOL": "{value} n'est pas un booléen (utilisez true/false, yes/no, on/off ou 1/0)",
+    "CONSOLE_ERR_NOT_ONE_OF": "{value} ne fait pas partie de : {choices}",
+    "CONSOLE_ERR_UNKNOWN_OPTION": "option inconnue {option} (options : {known} ; "
+                                  "mettez -- avant un argument qui commence par --)",
+    "CONSOLE_ERR_NEEDS_VALUE": "{option} attend une valeur ({type})",
+    "CONSOLE_ERR_MISSING": "manquant : {names}",
+    "CONSOLE_ERR_TOO_MANY": "trop d'arguments (attendus : {takes}, reçus : {got} ; en trop : {extra})",
+    "DCMOD_SETTING_INGAME_LOGS": "Journaux en jeu",
+    "DCMOD_SETTING_INGAME_LOGS_DOC": "Affiche les journaux de dcmod et des autres mods dans la console de debug du jeu.",
+    "DCMOD_SETTING_CUSTOM_BUILD_TEXT": "Texte de version personnalisé",
+    "DCMOD_SETTING_CUSTOM_BUILD_TEXT_DOC": "Ajoute `globals.BUILD_TEXT` à la version affichée dans le menu principal.",
+    "DCMOD_SETTING_REMOVE_NEWS": "Retirer les actualités",
+    "DCMOD_SETTING_REMOVE_NEWS_DOC": "Retire le logo de mise à jour et la publicité en haut à droite du menu principal.",
+    "DCMOD_SETTING_HIDE_CONTROLLER_WARNING": "Masquer l'avertissement manette",
+    "DCMOD_SETTING_HIDE_CONTROLLER_WARNING_DOC": "Masque l'avertissement « nous recommandons de jouer avec une manette » du menu principal.",
+    "DCMOD_SETTING_SKIP_LOGOS": "Passer les logos",
+    "DCMOD_SETTING_SKIP_LOGOS_DOC": "Passe les écrans de logos des studios au démarrage.",
+    "DCMOD_SETTING_BLOCK_SCORE_SUBMISSION": "Bloquer l'envoi des scores",
+    "DCMOD_SETTING_BLOCK_SCORE_SUBMISSION_DOC": "N'envoie jamais de scores aux classements en ligne (les parties moddées les fausseraient).",
+    "DCMOD_SETTING_MIRROR_LOGS_TO_CONSOLE": "Copier les journaux dans la console",
+    "DCMOD_SETTING_MIRROR_LOGS_TO_CONSOLE_DOC": "Copie les journaux `hlmod.*` dans la console de debug du jeu.",
+}
+
+
+def T(name: str, **params: Any) -> lang.LazyText:
+    """dcmod's own lazy text `name`, English by default."""
+    return lang.key(name, EN[name], **params)
+
+
+lang.add(EN, "en")
+lang.add(FR, "fr")

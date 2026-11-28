@@ -17,7 +17,19 @@ _FALSE = ("false", "no", "off", "0", "n", "f")
 
 
 class ArgError(Exception):
-    """A typed line the command's signature cannot accept; the message is the reason."""
+    """A typed line the command's signature cannot accept; `str(error)` is the
+    reason in English. `key`/`params` name the matching `dcmod.lang` text so
+    the console can show it translated (`localised`); `label` prefixes the
+    argument the error is about."""
+
+    def __init__(self, detail: str, key: str | None = None, label: str | None = None, **params: Any) -> None:
+        super().__init__(f"{label}: {detail}" if label else detail)
+        self.detail, self.key, self.label, self.params = detail, key, label, params
+
+    def localised(self, translate: Callable[..., str]) -> str:
+        """The reason with `translate(key, default, **params)` applied."""
+        text = translate(self.key, self.detail, **self.params) if self.key else self.detail
+        return f"{self.label}: {text}" if self.label else text
 
 
 # -- tokenizer ----------------------------------------------------------------
@@ -119,14 +131,14 @@ def _convert_int(text: str) -> int:
     try:
         return int(text)
     except ValueError:
-        raise ArgError(f"{text!r} is not an integer") from None
+        raise ArgError(f"{text!r} is not an integer", "CONSOLE_ERR_NOT_INT", value=repr(text)) from None
 
 
 def _convert_float(text: str) -> float:
     try:
         return float(text)
     except ValueError:
-        raise ArgError(f"{text!r} is not a number") from None
+        raise ArgError(f"{text!r} is not a number", "CONSOLE_ERR_NOT_NUMBER", value=repr(text)) from None
 
 
 def _convert_bool(text: str) -> bool:
@@ -135,7 +147,8 @@ def _convert_bool(text: str) -> bool:
         return True
     if lowered in _FALSE:
         return False
-    raise ArgError(f"{text!r} is not a boolean (use true/false, yes/no, on/off or 1/0)")
+    raise ArgError(f"{text!r} is not a boolean (use true/false, yes/no, on/off or 1/0)",
+                   "CONSOLE_ERR_NOT_BOOL", value=repr(text))
 
 
 def _norm(text: str) -> str:
@@ -149,7 +162,8 @@ def _enum_converter(cls: type[enum.Enum]) -> Converter:
         for member in cls:
             if _norm(member.name) == _norm(text) or str(member.value).lower() == text.lower():
                 return member
-        raise ArgError(f"{text!r} is not one of: {', '.join(names)}")
+        raise ArgError(f"{text!r} is not one of: {', '.join(names)}", "CONSOLE_ERR_NOT_ONE_OF",
+                       value=repr(text), choices=", ".join(names))
 
     return Converter("|".join(names), convert, names)
 
@@ -164,7 +178,8 @@ def _literal_converter(values: tuple[Any, ...]) -> Converter:
         for value in values:
             if str(value).lower() == text.lower():
                 return value
-        raise ArgError(f"{text!r} is not one of: {', '.join(names)}")
+        raise ArgError(f"{text!r} is not one of: {', '.join(names)}", "CONSOLE_ERR_NOT_ONE_OF",
+                       value=repr(text), choices=", ".join(names))
 
     return Converter("|".join(names), convert, names)
 
@@ -338,14 +353,17 @@ class Spec:
                 if match is None:
                     known = ", ".join(o.option for o in self.options) or "none"
                     raise ArgError(f"unknown option {token.text.partition('=')[0]} (options: {known}; "
-                                   "put -- before an argument that starts with --)")
+                                   "put -- before an argument that starts with --)",
+                                   "CONSOLE_ERR_UNKNOWN_OPTION", option=token.text.partition("=")[0], known=known)
                 option, inline = match
                 if option.kind == "flag":
                     kwargs[option.name] = True if inline is None else self._convert(option, inline)
                 else:
                     if inline is None:
                         if i >= len(tokens):
-                            raise ArgError(f"{option.option} needs a value ({option.converter.name})")
+                            raise ArgError(f"{option.option} needs a value ({option.converter.name})",
+                                           "CONSOLE_ERR_NEEDS_VALUE", option=option.option,
+                                           type=option.converter.name)
                         inline = tokens[i].text
                         i += 1
                     kwargs[option.name] = self._convert(option, inline)
@@ -356,11 +374,13 @@ class Spec:
         minimum = sum(p.required for p in self.positional)
         if len(raw_positional) < minimum:
             missing = [p.name for p in self.positional if p.required][len(raw_positional):]
-            raise ArgError("missing " + ", ".join(f"<{m}>" for m in missing))
+            names = ", ".join(f"<{m}>" for m in missing)
+            raise ArgError("missing " + names, "CONSOLE_ERR_MISSING", names=names)
         if self.variadic is None and len(raw_positional) > maximum:
             extra = raw_positional[maximum:]
-            raise ArgError(f"too many arguments (takes {self._count_text(minimum, maximum)}, got "
-                           f"{len(raw_positional)}; unexpected: {' '.join(map(repr, extra))})")
+            takes, got, unexpected = self._count_text(minimum, maximum), len(raw_positional), " ".join(map(repr, extra))
+            raise ArgError(f"too many arguments (takes {takes}, got {got}; unexpected: {unexpected})",
+                           "CONSOLE_ERR_TOO_MANY", takes=takes, got=got, extra=unexpected)
         args: list[Any] = []
         for p, text in zip(self.positional, raw_positional):
             args.append(self._convert(p, text))
@@ -369,7 +389,8 @@ class Spec:
                 args.append(self._convert(self.variadic, text))
         missing_options = [o.option for o in self.options if o.required and o.name not in kwargs]
         if missing_options:
-            raise ArgError("missing " + ", ".join(missing_options))
+            names = ", ".join(missing_options)
+            raise ArgError("missing " + names, "CONSOLE_ERR_MISSING", names=names)
         return args, kwargs
 
     @staticmethod
@@ -383,7 +404,7 @@ class Spec:
             return param.converter.convert(text)
         except ArgError as error:
             label = param.option if param.kind in ("flag", "option") else param.name
-            raise ArgError(f"{label}: {error}") from None
+            raise ArgError(error.detail, error.key, label, **error.params) from None
 
     # -- completion -----------------------------------------------------------
 

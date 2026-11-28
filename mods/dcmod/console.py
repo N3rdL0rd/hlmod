@@ -13,7 +13,8 @@ The signature is the command's argument syntax: annotations (`str`, `int`,
 `float`, `bool`, `Enum`, `Literal`, `Optional[...]`, `*args: T`) convert the typed
 words, keyword-only `bool`s are `--flags` and other keyword-only parameters are
 `--name value` options. A line that does not fit prints the reason and a usage
-line (`/give <item:str> [count:int=1] [--loud]`) instead of an exception. Your
+line (`/give <item:str> [count:int=1] [--loud]`) instead of an exception (those
+messages, and `help`, can be translated: pass `lang.key(...)` as `help`). Your
 commands appear in the game's own `/help`, complete with Tab, and vanish when
 the registering mod unloads. See `docs/dcmod-console.md`.
 """
@@ -29,8 +30,9 @@ import modcore
 from modcore import HookContext, Registration, hook
 from modcore._lifecycle import _activate
 
-from . import globals
+from . import globals, lang
 from ._console_args import ArgError, Spec, Token, common_prefix, tokenize
+from ._texts import T
 from .settings import settings
 
 _log = logging.getLogger("dcmod.console")
@@ -45,7 +47,7 @@ _GRAY = 0xAAAAAA
 class _Command:
     name: str
     function: Callable[..., Any]
-    help: str
+    help: lang.Text
     aliases: tuple[str, ...]
     spec: Spec
     registration: Registration
@@ -54,15 +56,17 @@ class _Command:
         names = "|".join((self.name, *self.aliases))
         usage = self.spec.usage()
         line = "/" + names + usage[len(self.name) + 1:]
-        return f"{line} : {self.help}" if self.help else line
+        help = str(lang.render(self.help))  # resolved now, in the current language
+        return f"{line} : {help}" if help else line
 
 
 _commands: dict[str, _Command] = {}  # canonical name -> command
 _aliases: dict[str, str] = {}  # alias -> canonical name
 
 
-def log(text: str, color: int | None = None) -> None:
+def log(text: lang.Text, color: int | None = None) -> None:
     """Print a line to the in-game console (and the terminal)."""
+    text = str(lang.render(text))
     print(text)
     if globals.CONSOLE is not None:
         globals.CONSOLE.log(text, _WHITE if color is None else color)
@@ -94,7 +98,7 @@ def _lookup(name: str) -> _Command | None:
     return _commands.get(name)
 
 
-def add_command(name: str, function: Callable[..., Any], help: str = "",
+def add_command(name: str, function: Callable[..., Any], help: lang.Text = "",
                 aliases: Iterable[str] = ()) -> Registration:
     """Register `/name` (and `/alias` for each alias) to run `function`.
 
@@ -131,7 +135,7 @@ def add_command(name: str, function: Callable[..., Any], help: str = "",
     return registration
 
 
-def command(name: str | Callable[..., Any] | None = None, help: str = "", *,
+def command(name: str | Callable[..., Any] | None = None, help: lang.Text = "", *,
             aliases: Iterable[str] = ()) -> Any:
     """Decorator: register the function as `/name` (default: the function's name).
 
@@ -172,14 +176,14 @@ def dispatch(line: str, console: Any = None) -> bool:
         except Exception:
             _log.debug("Could not add %r to the console history", text, exc_info=True)
     if tokens.unbalanced is not None:
-        log(f"/{entry.name}: unclosed {tokens.unbalanced} quote, the rest of the line is one argument", _YELLOW)
+        log(T("CONSOLE_UNCLOSED_QUOTE", name=entry.name, quote=tokens.unbalanced), _YELLOW)
 
     with _activate(entry.registration.owner):
         try:
             args, kwargs = entry.spec.parse(tokens.items[1:])
         except ArgError as error:
-            log(f"/{entry.name}: {error}", _RED)
-            log("usage: " + entry.spec.usage(), _GRAY)
+            log(f"/{entry.name}: {error.localised(lang.text)}", _RED)
+            log(T("CONSOLE_USAGE", usage=entry.spec.usage()), _GRAY)
             return True
         try:
             result = entry.function(*args, **kwargs)
@@ -267,7 +271,7 @@ def _hook_show_help(context: HookContext[[Any, Any], None], this: Any, name: Any
         except RuntimeError as error:  # the game throws "Command not found"
             if "Command not found" not in str(error):
                 raise
-            return log(f'Command not found "{name}"', _RED)
+            return log(T("CONSOLE_NOT_FOUND", name=name), _RED)
     context.call_next(this, name)
     for entry in sorted(_commands.values(), key=lambda c: c.name):
         log(entry.help_line())

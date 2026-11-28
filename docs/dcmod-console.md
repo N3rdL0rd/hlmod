@@ -30,7 +30,7 @@ disappears when the mod that registered it unloads.
 
 | | |
 |---|---|
-| `@console.command(name=None, help="", *, aliases=())` | decorator. `name` defaults to the function name; `help` defaults to the first docstring line. The function is returned unchanged. |
+| `@console.command(name=None, help="", *, aliases=())` | decorator. `name` defaults to the function name; `help` defaults to the first docstring line and may be a `lang.key(...)` (resolved when `/help` prints it). The function is returned unchanged. |
 | `console.add_command(name, function, help="", aliases=()) -> Registration` | the same without a decorator; close the `Registration` to remove the command early. |
 | `console.log(text, color=None)` | print a line to the in-game console (and the terminal). |
 | `console.run(line)` | run a command line as if typed (including the game's own commands). |

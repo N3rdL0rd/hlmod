@@ -65,7 +65,44 @@ weapon={...})` to copy an existing weapon's rows. Register patches in
 
 `lang.add({...}, language=None)` merges strings into every language table
 load (exact language, then base language, then the language-less fallback);
-`lang.t(key, **params)` translates with the game's own lookup.
+`lang.t(key, **params)` translates with the game's own lookup (`::name::`
+placeholders). `lang.key(...)` makes a text the menu and console APIs translate
+for you:
+
+### Localising your mod
+
+```python
+from dcmod import lang, menu
+
+lang.add({"MY_RESET": "Remise à zéro"}, language="fr")        # or lang.add_file("fr.po", "fr")
+menu.button(lang.key("MY_RESET", default="Reset stats"), reset_stats,
+            description=lang.key("MY_RESET_DOC", default="Zeroes {what}", what="the counters"))
+```
+
+- Anywhere dcmod's menu or console APIs take text (`menu.page/add_page/button/toggle/pause_button`,
+  `page.toggle/button/label/separator`, `description=`, `console.command(help=...)`,
+  `console.log`), pass either a plain `str` (shown as is, as before) or
+  `lang.key(key, default=None, **params)`. `params` fill `{name}` (and the game's
+  `::name::`) in the text. `str(lang.key(...))` resolves it explicitly.
+- It is resolved when the widget is built, in the language the game uses at that
+  moment (`lang.current()`, the game's `Lang.LANG`). Options pages and pause
+  menus are built every time they open, so a menu opened after a language
+  change shows the new language; `Lang.set` reloads the table synchronously, so
+  there is no stale window. A page that stays on screen across a language
+  change is only redrawn if the game rebuilds it.
+- Lookup order: mod tables for the current language (exact, base, language-less),
+  the game's own table, mod tables for `en`, your `default`, the key itself. It never raises.
+- `settings_page(..., key_prefix="MY_SETTING_")` looks up `MY_SETTING_<NAME>` (label) and
+  `MY_SETTING_<NAME>_DOC` (description) per setting, with the usual English text as the default.
+- dcmod's own pages and console messages use the same tables (`en` and `fr` ship in `dcmod/_texts.py`;
+  the French is machine-assisted and needs review). Console argument errors translate their
+  wording; the offending values and your own function/option names stay as typed.
+
+Alternatives considered and rejected: a `"$KEY"` string convention (any literal label
+starting with `$` would change meaning, and a typo hides as a literal); translating plain
+strings by looking them up as keys (changes what existing mods show and would pick up the
+game's own English-as-key strings by accident); a `str` subclass (cannot change its value
+when the language changes).
 
 ## Weapons (`dcmod.weapons`)
 

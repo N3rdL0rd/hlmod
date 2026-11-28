@@ -45,8 +45,11 @@ always show the current state. Rows:
 There are no sliders and no text/number inputs: the game's slider widget takes
 12 arguments and hlmod can pass at most 9 in a dynamic call. Callbacks that
 raise are logged and never reach the game's UI code; a page function that
-raises shows "This page failed to build". Labels are shown as given (the game
-does not localise them; use `dcmod.lang.t(...)` for translated text).
+raises shows "This page failed to build". Labels, descriptions and titles are
+plain strings (shown as given) or `lang.key("KEY", default="English")`, resolved
+in the game's current language each time the page is built; see "Localising your
+mod" in [dcmod](./dcmod.md). `settings_page(..., key_prefix="MY_SETTING_")` makes
+toggle labels and descriptions translatable (dcmod's own page does).
 
 Pages belong to the mod that registered them and disappear when it unloads.
 `menu.add_page(title, function, description=None)` is the non-decorator form and

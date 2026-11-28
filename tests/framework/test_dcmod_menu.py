@@ -6,6 +6,9 @@ import sys
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import dcmod_fakes
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -40,7 +43,9 @@ def load():
     lifecycle._activate = activate
     saved = {name: sys.modules.get(name) for name in ("modcore", "modcore._lifecycle")}
     sys.modules.update({"modcore": modcore, "modcore._lifecycle": lifecycle})
+    saved.update({name: sys.modules.get(name) for name in ("dcmod", "dcmod.lang", "dcmod._texts")})
     try:
+        dcmod_fakes.load_dcmod_text()
         spec = importlib.util.spec_from_file_location("dcmod_menu_test", ROOT / "mods/dcmod/menu.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -80,6 +85,112 @@ class Recorder:
 
     def button(self, label, on_click, description=None):
         self.rows.append(("button", label))
+
+
+class FakeOptions:
+    """Records what the page builder hands to the game's `ui.Options`."""
+
+    def __init__(self):
+        self.calls = []
+        self.scrollerFlow = None
+
+    def addToggleWidget(self, label, description, flip, state, flow):
+        self.calls.append(("toggle", label, description))
+
+    def addSimpleWidget(self, label, description, callback, offset, flow):
+        self.calls.append(("simple", label, description))
+
+    def addSeparator(self, title, flow):
+        self.calls.append(("separator", title))
+
+
+class LocalisedMenuTest(unittest.TestCase):
+    def setUp(self):
+        menu._pages.clear()
+        FakeRegistration.current = FakeMod("demo")
+        self.language = "en"
+        modules, self.game = dcmod_fakes.fake_game_modules("en")
+        patcher = mock.patch.dict(sys.modules, modules)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        registration = menu.lang.add({"DEMO_RESET": "Réinitialiser", "DEMO_RESET_DOC": "Remet à zéro"}, "fr")
+        self.addCleanup(registration.close)
+
+    def build(self, rows):
+        options = FakeOptions()
+        rows(menu.PageBuilder(options, None))
+        return options.calls
+
+    def test_plain_strings_pass_through_unchanged(self):
+        calls = self.build(lambda page: (page.toggle("Plain", lambda: True, lambda on: None, description="Doc"),
+                                         page.button("Go", lambda: None), page.separator("Sep")))
+        self.assertEqual(calls, [("toggle", "Plain", "Doc"), ("simple", "Go", None), ("separator", "Sep")])
+        self.assertTrue(all(type(part) in (str, type(None)) for call in calls for part in call))
+
+    def test_lazy_text_is_resolved_when_the_widget_is_built(self):
+        label = menu.lang.key("DEMO_RESET", default="Reset")
+        description = menu.lang.key("DEMO_RESET_DOC", default="Zeroes it")
+
+        def rows(page):
+            page.button(label, lambda: None, description=description)
+            page.separator(label)
+
+        self.assertEqual(self.build(rows), [("simple", "Reset", "Zeroes it"), ("separator", "Reset")])
+        self.game.LANG = "fr"      # the next time the page opens it is built again
+        self.assertEqual(self.build(rows), [("simple", "Réinitialiser", "Remet à zéro"),
+                                            ("separator", "Réinitialiser")])
+
+    def test_untranslated_key_uses_default_then_key(self):
+        calls = self.build(lambda page: (page.button(menu.lang.key("NOPE", default="Fallback"), lambda: None),
+                                         page.button(menu.lang.key("NOPE_TOO"), lambda: None)))
+        self.assertEqual([c[1] for c in calls], ["Fallback", "NOPE_TOO"])
+
+    def test_page_titles_and_mod_names_may_be_lazy(self):
+        title = menu.lang.key("DEMO_RESET", default="Reset")
+        menu.add_page(title, lambda page: None)
+        self.assertIs(menu._pages[0].title, title)
+        mod = FakeMod("demo")
+        mod.module.MOD_INFO["name"] = title
+        self.assertIs(menu._mod_title(mod), title)
+
+    def test_hub_entry_follows_the_language(self):
+        menu.add_page("A", lambda page: None)
+        options = FakeOptions()
+        menu.build(options)
+        self.assertEqual(options.calls, [("simple", "Mods", "1 mod page")])
+        self.game.LANG = "fr"
+        options = FakeOptions()
+        menu.add_page("B", lambda page: None)
+        menu.build(options)
+        self.assertEqual(options.calls, [("simple", "Mods", menu._texts.FR["MENU_MODS_MANY"].format(count=2))])
+
+    def test_settings_page_key_prefix_and_dcmod_table(self):
+        class Shown:
+            remove_news = Setting(True, "Remove the news.")
+            untranslated = Setting(False, "Never translated.")
+
+            def __init__(self):
+                self.remove_news, self.untranslated = True, False
+
+        menu.settings_page("Demo", Shown(), key_prefix="DCMOD_SETTING_")
+        self.assertEqual(self.build(menu._pages[0].build), [
+            ("toggle", "Remove news", "Remove the news."),
+            ("toggle", "Untranslated", "Never translated.")])
+        self.game.LANG = "fr"
+        self.assertEqual(self.build(menu._pages[0].build), [
+            ("toggle", menu._texts.FR["DCMOD_SETTING_REMOVE_NEWS"], menu._texts.FR["DCMOD_SETTING_REMOVE_NEWS_DOC"]),
+            ("toggle", "Untranslated", "Never translated.")])
+
+    def test_settings_page_without_prefix_does_not_look_keys_up(self):
+        class Shown:
+            remove_news = Setting(True, "Remove the news.")
+
+            def __init__(self):
+                self.remove_news = True
+
+        self.game.LANG = "fr"
+        menu.settings_page("Demo", Shown())
+        self.assertEqual(self.build(menu._pages[0].build), [("toggle", "Remove news", "Remove the news.")])
 
 
 class MenuTest(unittest.TestCase):
