@@ -32,4 +32,5 @@ hlboot_timed
 .vscode/settings.json
 .claude/
 hlmod_cache/
-hlmod_data/reports/
+hlmod_data/
+reports/
