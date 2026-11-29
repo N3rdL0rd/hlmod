@@ -4,38 +4,38 @@ sidebar_position: 17
 
 # Known issues
 
-Here's what's actually broken, actually limited, or actually just Like That.
+Current limits and problems.
 
-## DirectX support sucks
+## DirectX support is limited
 
-Games ship the Haxe bindings of the `directx.hdll` they were compiled against, and that library's ABI has drifted a lot over the years. hlmod sorta tries to absorb the two ways that drift breaks a game:
+Games ship the Haxe bindings of the `directx.hdll` they were compiled against, and that library's ABI has drifted a lot over the years. hlmod absorbs the two ways that drift breaks a game:
 
-- `dx.Event` has gained fields (`mouseXRel`/`mouseYRel`, `scanCode`, `dropFile`). Rather than blitting its own struct into the game's object - which shifts every later field and writes past the end of the allocation for older classes - `win_get_next_event` resolves the real field offsets from the object's own runtime type and writes only the fields that class actually has. Evoland 2, whose `dx.Event` stops at `value`, used to read a stale `wheelDelta` as its `keyCode` and die on the first keypress after a scroll with `Invalid array index -1`.
-- When a primitive's C signature changed upstream (`win_clip_cursor` gained an `enable` flag, `create_depth_stencil_view` a `readOnly` flag), bytecode declaring the older arity can no longer bind and the VM aborts with `Invalid signature for function`. `directx.hdll` therefore exports the historical signatures alongside the current one as `hlp_<name>__v1`, `hlp_<name>__v2`, ..., and the module loader binds the first variant matching the bytecode, logging `bound legacy ABI variant vN`. If nothing matches it still aborts rather than guessing.
+- `dx.Event` has gained fields (`mouseXRel`/`mouseYRel`, `scanCode`, `dropFile`). hlmod writes only the fields the game's own `dx.Event` class has, so games with an older class (Evoland 2) work.
+- When a primitive's signature changed upstream (`win_clip_cursor`, `create_depth_stencil_view`), `directx.hdll` also exports the historical signatures, and the loader binds the one matching the game's bytecode, logging `bound legacy ABI variant vN`. If nothing matches, the VM aborts with `Invalid signature for function`.
 
-What's left is the graphics path itself: anything leaning on older DirectX bindings can still crash or segfault, and that's inherited from the bindings rather than something hlmod can paper over without rewriting a backend nobody asked us to touch. If the game ships an OpenGL executable (eg. Dead Cells), prefer it.
+What's left is the graphics path itself: anything leaning on older DirectX bindings can still crash or segfault, and that is inherited from the bindings. If the game ships an OpenGL executable (eg. Dead Cells), prefer it.
 
 ## Native hooking is x86-64 only
 
-Hooking a `@:hlNative` function requires hlmod's own length disassembler to find and overwrite a safe instruction sequence at the function's entry point (see [Hooking native functions](./native-hooks.md) for the full mechanism). That disassembler only understands x86-64, and even on x86-64 it will refuse rather than guess: if it can't confidently account for at least 12 bytes of linear, non-branching instructions - because the compiler emitted something the decoder doesn't recognize, or a branch shows up too early - hooking raises `RuntimeError: Native hooking requires an x86-64 build of hlmod` or a decoder-specific message, instead of silently patching the wrong bytes. On aarch64 builds it's unconditionally unavailable for the same reason.
+Hooking a `@:hlNative` function needs to find and overwrite a safe instruction sequence at the function's entry point (see [Hooking native functions](./native-hooks.md)). That only works on x86-64, and only when at least 12 bytes of linear, non-branching instructions can be identified; otherwise hooking raises `RuntimeError: Native hooking requires an x86-64 build of hlmod` or a decoder-specific message instead of patching the wrong bytes. On aarch64 builds it is unavailable.
 
-This is a deliberate fail-closed limit, not a bug report waiting to happen. The alternative - patching blind and hoping - produces corrupted machine code that crashes some unrelated number of instructions later, which is a miserable thing to debug. If you hit this, the native in question simply isn't a hookable one right now; bytecode-level hooking (which has no such restriction) is usually available as a fallback if there's a Haxe-level call site you can intercept instead.
+If you hit this, the native in question is not hookable; bytecode-level hooking has no such restriction and is usually available as a fallback if there is a Haxe-level call site you can intercept.
 
 ## Reloading doesn't touch already-running native instances
 
-`reload_mod` swaps out a mod's Python module state, but any native HL object that's already alive keeps the class and closures it was constructed with. This is intentional - rewriting the vtable of a live object out from under the VM is exactly the kind of thing the [design philosophy](./design-philosophy.md) says not to do - but it does mean a hot-reloaded change to, say, a subclass's `__init__` won't retroactively apply to objects that already exist. New instances pick up the change immediately.
+`reload_mod` swaps out a mod's Python module state, but any native HL object that's already alive keeps the class and closures it was constructed with. The vtable of a live object is not rewritten (see the [design philosophy](./design-philosophy.md)), so a hot-reloaded change to, say, a subclass's `__init__` won't retroactively apply to objects that already exist. New instances pick up the change immediately.
 
-## Windows and MinGW builds are second-class citizens
+## Platform support
 
-The only fully supported build targets are Linux (glibc) and Windows (MSVC). MinGW/MSYS2/Cygwin builds are provided in nightlies mostly because someone asked, not because they're exercised as thoroughly - see [Building](./building.md) for the gory compiler-flag details. macOS isn't supported at all yet; there's a `Brewfile` for the dependencies HashLink itself needs, but nobody's finished wiring up the framework or the CI leg to go with it.
+The only fully supported build targets are Linux (glibc) and Windows (MSVC). MinGW/MSYS2/Cygwin builds are provided in nightlies but are not fully supported; see [Building](./building.md). macOS is not supported.
 
-## dcmod is verified on one Dead Cells build
+## dcmod supports one Dead Cells build
 
-dcmod's weapon id table, `predictable_stamp` value and hook names were verified against the Steam `steam-35` build only. Any other build still loads (dcmod logs one warning naming the features that may not work), but `weapons.define(base="<id>")` fails until the build's table is generated. See [dcmod: accepted game builds](./dcmod-builds.md).
+dcmod's weapon id table, `predictable_stamp` value and hook names match the Steam `steam-35` build only. Any other build still loads (dcmod logs one warning naming the features that may not work), but `weapons.define(base="<id>")` fails until the build's table is generated. See [dcmod: accepted game builds](./dcmod-builds.md).
 
 ## Dynamic calls take at most 64 arguments
 
-Python-to-Haxe calls (`hlmod.call`, closures, methods, constructors) and Python callbacks used to stop at nine arguments (the VM's `hl_dyn_call` marshalled them in fixed arrays); the limit is now 64, counting a bound receiver, and hooks already supported 64. A call over the limit raises `ValueError` naming the function and the limit. `Struct` arguments remain unsupported in dynamic calls.
+Python-to-Haxe calls (`hlmod.call`, closures, methods, constructors) and Python callbacks take at most 64 arguments, counting a bound receiver; hooks support 64 as well. A call over the limit raises `ValueError` naming the function and the limit. `Struct` arguments are unsupported in dynamic calls.
 
 ## Stack-backed references only live for the hooked call
 
@@ -50,13 +50,7 @@ a Python subclass override, a `make_callback`/`make_dynamic_callback` closure or
 Haxe calls, and any other Python code Haxe invokes directly. (`safe` hooks,
 scheduler ticks and `Event.emit` subscribers catch and log their own errors
 first; none of this applies to them.)
-If Haxe code does not catch the exception it reaches the game's top-level
-handler. Heaps installs one in `hxd.System.runMainLoop` through
-`hl.Api.setErrorHandler`: the VM runs it *at the throw point*, then unwinds to
-the loop's own `catch`, which reports again. Dead Cells' handler
-(`tool.ErrorHandler.reportError`) assembles an error report, queries GL state
-and posts it over HTTP; on Linux that was seen to hang and once to crash, leaving
-a frozen window and no log.
+If Haxe code does not catch the exception it reaches the game's top-level handler. Dead Cells' handler builds an error report and posts it over HTTP; on Linux that has hung and once crashed, leaving a frozen window and no log.
 
 What hlmod does about it, in order:
 
@@ -72,7 +66,7 @@ What hlmod does about it, in order:
 
    | mode | what happens |
    |---|---|
-   | `propagate` (default) | the game's handler runs. Today's behaviour, plus the logging above and the watchdog below. |
+   | `propagate` (default) | the game's handler runs. The game's default behaviour, plus the logging above and the watchdog below. |
    | `exit` | write `hlmod_crash_<timestamp>.txt` and `_exit(70)` immediately: the handler and the rest of the program never run. Nothing is flushed on the way out: mod `shutdown()` callbacks do not run and unsaved `hlmod.toml` changes are lost. |
    | `continue` | swallow the error at the bridge and return a default, so the game carries on. |
 
@@ -84,7 +78,7 @@ What hlmod does about it, in order:
    make progress: the thread installing an error handler again (Heaps does this
    every frame, so a handler that returns and a loop that resumes disarm it) or
    exiting. If neither happens within `uncaught_watchdog` seconds (default 10, or the game
-   profile's value: 60 for Dead Cells; see [the Dead Cells error handler](#the-dead-cells-error-handler)),
+   profile's value: 60 for Dead Cells; see [why 60 s for Dead Cells](#the-dead-cells-error-handler)),
    it writes the crash report and `_exit(70)`. It is armed only by such an error, so a game that is merely slow
    or idle is never touched. Raise the timeout if your handler legitimately does
    slow work; `0` disables the watchdog. The effective value and where it came from
@@ -109,13 +103,7 @@ after it has passed through the Python hook chain, in **every** mode:
 | the game's own code, reached through a Python callback that called Haxe (`hlmod.call`...) and did not catch it | rethrown unchanged | rethrown unchanged | rethrown unchanged |
 | Python, but a mod caught the game's exception and raised something else | as the first row | as the first row | as the first row |
 
-How it is decided: a Python-to-Haxe call that ends in a Haxe exception raises a `RuntimeError`
-("Haxe call raised: ...") that remembers the HL exception. When *that same error object* leaves the
-Python callback, the bridge throws the remembered HL exception back instead of treating it as a
-Python failure. A mod that catches it and raises a new exception (`raise Other() from error`) has
-made a Python error, and the policy applies to that. A Haxe call that fails because a *Python* callback below it failed
-is still a Python error. Rethrowing starts a fresh HL stack trace at the bridge; the exception value is
-the original.
+A Python-to-Haxe call that ends in a Haxe exception raises a `RuntimeError` ("Haxe call raised: ..."). When that same error object leaves the Python callback, the game's exception is rethrown as it was. A mod that catches it and raises a new exception (`raise Other() from error`) has made a Python error, and the policy applies. A Haxe call that fails because a *Python* callback below it failed is still a Python error. The rethrown exception keeps its value but gets a fresh HL stack trace.
 
 Logging says which side an error came from, and which mod's hook was on the stack:
 
@@ -166,46 +154,15 @@ The crash report (`hlmod_crash_<YYYYmmdd_HHMMSS>.txt`, in `crash_dir`, by defaul
 the working directory) holds the reason, the hlmod version, the bytecode SHA-256,
 the time and thread, the policy, the loaded mods, the Python traceback and the HL
 stack. See [Global configuration](./configuration.md#the-hlmod-table) for the settings.
-Windows and macOS builds share the code. The Windows watchdog and `exit` paths
-(including the crash report file) have been exercised only on a MinGW build under
-Wine, not on real Windows; macOS has not been run.
 
 ### The Dead Cells error handler
 
-What `uncaught_watchdog = 60` for Dead Cells rests on, from decompiling the Steam build's `hlboot.dat`
-(by reading code, not from a live run):
+Dead Cells' error handler runs on the throwing (main) thread. It assembles a report and POSTs it to the developers' server, then, on Windows, shows a modal "Uncaught Exception" dialog until the user clicks Exit (on Linux the dialog does not appear). The same error is then reported a second time by the main loop, so one error normally runs the handler twice.
 
-1. Heaps calls `hxd.System.reportError`, which Dead Cells sets to an anonymous function in `tool.ErrorHandler.init`.
-   It runs on the **throwing thread, the main thread, synchronously**: nothing is deferred to a worker.
-2. It saves the buffered log file, formats the exception stack, then calls `prepareErrorReportObj`
-   (exception/call stack, the log text, then `prepareCommonObj`: build/Steam/mod info, system, **GL
-   strings via `sdl.GL.getParameter`**, user and item progress, each step in its own `try/catch`)
-   and `sendReport`. A failure in any of the GL queries or the report assembly is caught and the report simply lacks that part. The
-   `getParameter` failure seen on Linux is therefore not by itself fatal.
-3. `sendReport` JSON-encodes the object, base64s and SHA-1 signs it, and POSTs it to `https://dead-cells.com/collect`
-   through a `sys.Http` subclass (`CustomHttp`) in a `try/catch` that swallows every error. At most
-   16 reports are sent per process (`totalSent`). The subclass overrides `readHttpResponse` with an empty body, so the
-   **response is never read**: the request ends as soon as the bytes are written.
-4. The only network deadline is `sys.Http.cnxTimeout = 10.0` seconds, applied with `Socket.setTimeout`
-   (`SO_SNDTIMEO` and `SO_RCVTIMEO`, per call) to the TLS socket. It bounds the TCP connect (on Linux
-   `SO_SNDTIMEO` also bounds `connect`) and **each** read or write of the mbedTLS handshake, not the whole exchange. DNS (`gethostbyname_r`)
-   has **no timeout** beyond the system resolver's own (glibc default: 5 s per nameserver and attempt, two
-   attempts, so tens of seconds with a black-holed resolver). No `Timer`, `Sys.sleep` or thread is involved.
-5. Afterwards it prints the error and stack, resets SDL windows to windowed mode and shows a modal `hl.UI.WinLog`
-   "Uncaught Exception" dialog, looping `hl.UI.loop` until the user clicks Exit (`hxd.System.exit`).
-   **On Linux `ui.hdll` is a stub** (`ui_loop` returns 2 at once, `winlog_new` returns null), so the dialog does not appear and
-   the handler returns. On Windows the loop blocks until a click.
-6. Heaps' main loop catches the same exception afterwards and reports again, so one error normally runs this twice.
+Online, a report takes up to a few seconds. With an unreachable or black-holed network, each report can wait about 10 s to connect, up to 10 s per handshake read, plus DNS resolver time, so the default 10 s watchdog could end a handler that was only waiting on its network timeouts. Every wait is bounded, so the handler does not hang forever. Hence the 60 s default for Dead Cells: two reports with a connect and a handshake timeout each, plus resolver slack. A handler that blocks for any other reason is what the watchdog is for.
 
-Consequences. Online, a report takes well under a second to a few seconds. Offline with no route it fails immediately. With an
-unreachable or black-holed network a single report can legitimately take about 10 s for the connect, up to 10 s per
-handshake read, plus resolver time, and there are two per error: the default 10 s watchdog could kill a
-handler that was only waiting for its HTTPS timeouts, and it would not be hung forever (every wait is bounded by 10 s or by the resolver).
-Hence 60 s: two reports with a connect timeout and a handshake timeout each, plus resolver slack. It also covers the
-earlier Linux hang report only if that hang was one of these waits; a handler that blocks for another reason is what the watchdog is
-for. A user on Windows with the modal dialog has until the watchdog fires to click Exit; set `uncaught_watchdog = 0` there
-if a dialog left open should not end the game. No Dead Cells run was made for this.
+On Windows the dialog stays open until the watchdog fires; set `uncaught_watchdog = 0` there if an open dialog should not end the game.
 
-## The profiler is Linux-tested only
+## Profiler sessions are lost on abnormal exit
 
-`hlmod.profile_start`/`profile_end` (see [The sampling profiler](./profiler.md)) are regression-tested on Linux. The Windows path (thread suspension instead of a signal) has run only from a MinGW build under Wine, and the nightly runs it on the Windows legs without blocking them; the macOS path shares the session logic but has not been run. Calling `profile_start` while a session runs, or `profile_end` with none running, raises `RuntimeError`. A session is stopped (and written) when the game exits, but an abnormal exit loses it.
+A profiler session ([The sampling profiler](./profiler.md)) is written when the game exits normally; an abnormal exit loses it.

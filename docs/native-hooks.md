@@ -161,7 +161,7 @@ than patch blind. The concrete failure modes, and their exact messages:
 - **Out of memory.** Allocating the trampoline, the landing stub, or the
   bookkeeping struct can each independently raise `MemoryError`.
 
-See [Known issues](./known-issues.md#native-hooking-is-x86-64-only-and-it-fails-loudly-on-purpose)
+See [Known issues](./known-issues.md#native-hooking-is-x86-64-only)
 for the practical fallout of this - mostly "the native you wanted isn't
 hookable right now, use a bytecode-level call site instead if one exists."
 None of these are bugs waiting to be filed; they're the disassembler
