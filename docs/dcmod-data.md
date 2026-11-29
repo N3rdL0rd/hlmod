@@ -31,7 +31,7 @@ def rebalance(db):                       # full access, any logic
 
 `data.set(sheet, key, path, value)` (and `Sheet.get` / `Sheet.set` /
 `cdb.set(..., target=...)` in `heaps.cdb`) edit one value inside a line without
-re-supplying the rest of it. The path syntax is deliberately tiny:
+re-supplying the rest of it. The path syntax is small:
 
 | Syntax | Meaning |
 |---|---|
@@ -104,10 +104,7 @@ validates the result and logs **every problem your mods introduced** as a warnin
 naming the mod that last changed the line (and, for a reference to a deleted line,
 the mod that deleted it). Problems already present in the game's unpatched data
 are not repeated. Warnings never block loading: the game still gets the patched
-data. On the Steam build the unpatched `data.cdb` has 116 problems of its own
-(114 leftover columns in `room`, `item`, `skin`... and one dangling affix reference
-among them, plus two `room` flag values with a bit no flag declares);
-they are not reported at runtime.
+data.
 
 ### Overlap warnings and merge order
 
@@ -134,16 +131,12 @@ item group is not a weapon group (4 Melee, 5 Ranged, 6 Shield) and it has no
 `weapon` row (the game's `FlyingSword` is a Power-group item *with* a `weapon`
 row: cloning it is fine, but the copy is not lootable as a weapon).
 
-Checked against the real `data.cdb` (`python3 tools/check_weapons.py`, offline, reads
-`res.pak`): all 141 `weapon` rows clone cleanly through the real patch path. The
-item row, the `weapon` row and every sub-sheet (`item@props`, `item@commonProps`,
+The item row, the `weapon` row and every sub-sheet (`item@props`, `item@commonProps`,
 `item@tags`, `weapon@strikeChain` and its `props`/`area`/`fxProps`/...) are deep
 copies with only the key (and the links, below) changed; the clone sits in the source's
 group and keeps `group`, `tier1`/`tier2`, `droppable`. `validate()` reports nothing for a clone
-beyond what its source already has: the game's data ships with 114 stale-column
-problems (e.g. `item.legendAffix`, `weapon@strikeChain.fxFrame`), and a clone repeats
-those of its source, which `CastleDB.new_problems` (used for the log) does not count
-as new. Sub-sheet rows have no ids of their own, so nothing collides.
+beyond what its source already has, and `CastleDB.new_problems` (used for the log) does not
+count those as new. Sub-sheet rows have no ids of their own, so nothing collides.
 
 #### Linked weapons
 
@@ -153,20 +146,18 @@ and explosive crossbows, `Lantern` + `LanternOffHand`, `HardLightSword` + `HardL
 `GoldDigger` -> `GoldDiggerEvolved`, `MachetePistol` -> `Pistol`, the snake sword's three items,
 `FlyingSword` + `FlyingSwordCallback`.
 
-**How the game links them.** Through data, not through names. Decompiling the game (and scanning
-every field read in the bytecode) shows these `item` row fields as the only partner references:
+**How the game links them.** Through `item` row fields, not names:
 
-| Field | Used by | Meaning |
-|---|---|---|
-| `commonProps.item` | `InventItem.createPairedItem` (builds the partner of every item tagged `DualWeaponBase` on pickup), `Hero.pickItem` / `dropAndUpdateItem` / `transformInventoryItem`, `OffHandRanged.getMainWeapon` (the off-hand finds its main weapon by this id), `SnakeSwordBase.getOtherWeapon`, `GoldDigger.replaceItem` (`item.clone(true, commonProps.item)` makes the evolved form) | the other half / next form |
-| `commonProps.legendaryForm` | `ItemDrop.initItem`, `Hero.tryToApplyWishesPerk` | the item it becomes (`TickScythe*` -> `CombinedTickScythe`, `MachetePistol` -> `Pistol`) |
-| `props.item2` | `SnakeSwordSwap.getOtherWeapon` | second partner |
-| `commonProps.linkedItems[].item` | `Inventory.findItemKindOrTransformed`, head unlock checks | list of related items (none of the 22 uses it, dcmod handles it anyway) |
-| `commonProps.reqItem` | the Collector (unlock chain) | not a partner; rewritten only if it points into the copied set |
+| Field | Meaning |
+|---|---|
+| `commonProps.item` | the other half / next form |
+| `commonProps.legendaryForm` | the item it becomes (`TickScythe*` -> `CombinedTickScythe`, `MachetePistol` -> `Pistol`) |
+| `props.item2` | second partner (snake sword) |
+| `commonProps.linkedItems[].item` | list of related items (none of the 22 uses it, dcmod handles it anyway) |
+| `commonProps.reqItem` | the Collector's unlock chain; not a partner, rewritten only if it points into the copied set |
 
-No code derives a partner id by naming convention (`id + "OffHand"` appears nowhere), so a derived id
-needs no particular shape for the data path to work. dcmod still picks `<new_id>OffHand` for
-`CrossBow` -> `CrossBowOffHand` because that reads naturally (`derive_partner_id` below).
+A derived id needs no particular shape for the links to work. dcmod picks `<new_id>OffHand` for
+`CrossBow` -> `CrossBowOffHand` because that reads naturally.
 
 **What `linked=` does.**
 
@@ -219,15 +210,6 @@ warns):
 The other linked sets (the other three crossbow pairs, `Lantern`, `HardLightSword`, `GoldDigger`,
 `MachetePistol`, `Club` apart from the affix lookup, `FlyingSword`) are fully data driven.
 
-`tools/check_weapons.py` covers all 22: after `linked="clone"` every link of the copied set points inside
-the set and none at an original, the copies equal their sources apart from id and links, the originals do
-not change, the validator reports nothing new; `linked="none"` and an explicit partner name are checked
-too (`-v` prints the planned ids). In the real game (one live run): `define("PairBow", base="CrossBow")`
-gave an item whose `InventItem.createPairedItem()` produced `PairBowOffHand`, and `tool.Weapon.create`
-built a `CrossBow` for the first and a `CrossBowOffHand` for the second (the factories of both derived
-ids, through the real `Weapon.create` hook). Not exercised: using the weapons in a fight (see
-[dcmod-weapons](./dcmod-weapons.md)).
-
 Other limitations:
 
 * The copy shares the source's `name`/`gameplayDesc`/`ambiantDesc` lang keys (and
@@ -259,20 +241,16 @@ plain keys). A missing, unreadable or malformed file raises `LangFileError`
 naming the file and line when you call `add_file`. It returns a `Registration`
 like `lang.add`. `lang.load_file(path)` gives the dict without registering it.
 
-Checked against the game: all of `lang/main.<id>.mo` from `res.pak` parse (the
-French one gives about 6000 entries).
-
 ## Saves and Steam Cloud
 
 `saves.data()` keeps one JSON file per mod per slot in `hlmod_data/<mod id>/slots/`,
 copied and deleted along with the game's own slot operations.
 
 **Steam Cloud does not sync `hlmod_data/`.** When the cloud is on, the game
-routes its own save files through it (`tool.File.saveBytes` uses
-`steam.Cloud.write` when the user is logged in and `steam.Cloud.isEnabled()`),
-so the base save follows the player to another computer but mod slot data
-stays behind, and restoring a cloud save can pair it with older mod data.
+routes its own save files through it, so the base save follows the player to
+another computer but mod slot data stays behind, and restoring a cloud save can
+pair it with older mod data.
 `dcmod` logs one warning per session, the first time slot data is opened or
 written while the game reports the cloud enabled (`saves.cloud_enabled()`).
-Syncing is not attempted: keep anything the player cannot afford to lose on
+`dcmod` does not sync it: keep anything the player cannot afford to lose on
 one machine out of slot data, or tell players to copy `hlmod_data/`.
