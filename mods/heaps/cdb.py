@@ -46,6 +46,17 @@ mods touching different strikes compose:
 Patch documents add `"edit"` operations and the `{"$remove": true}` marker for
 field removal; enum, flags and custom-type columns accept names and tuples on
 `set`. See docs/heaps.md.
+
+The schema changes too: a mod can give a sheet a new column (optional by
+default, so code that does not know it ignores it), remove, rename or retype
+one, and add or remove whole sheets:
+
+    cdb.add_column("weapon", "rarity", "3", default=1)
+    cdb.rename_column("item", "note", "memo")
+    cdb.add_sheet("quest", [{"name": "id", "type": "0", "opt": False}])
+
+`diff` and `apply` carry these as `columns`, `props`, `create`, `drop` and
+`separators` sections of a patch document.
 """
 
 from __future__ import annotations
@@ -112,11 +123,13 @@ def _parse_path(path: str, context: str = "") -> list[tuple[str, Any]]:
     return segments
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Problem:
     """One thing `CastleDB.validate` found wrong. `str(problem)` is the human
     readable form. `key` is the top-level line's key and `path` locates the
-    value inside it; `mod` is the mod that last changed that line, when known."""
+    value inside it; `mod` is the mod that last changed that line, when known.
+    Two problems are equal when they concern the same value; an unknown-column
+    message lists the sheet's columns, which does not make it a different problem."""
 
     kind: str
     sheet: str
@@ -125,6 +138,16 @@ class Problem:
     message: str
     mod: str | None = None
     target: tuple[str, Any] | None = None   # (sheet, key) a dangling reference pointed at
+
+    def _identity(self) -> tuple:
+        return (self.kind, self.sheet, self.key, self.path, "" if self.kind == "unknown-column" else self.message,
+                self.mod, self.target)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, Problem) and self._identity() == other._identity()
+
+    def __hash__(self) -> int:
+        return hash(self._identity())
 
     def __str__(self) -> str:
         where = f"{self.sheet} {self.key!r}" if self.key is not None else self.sheet
@@ -357,6 +380,185 @@ def _diff_list(path: str, old: list[Any], new: list[Any]) -> list[dict[str, Any]
     return ops
 
 
+# -- schema (columns and sheets) -------------------------------------------
+
+_IDENT = re.compile(r"[A-Za-z_]\w*\Z")
+_SUB_CODES = ("8", "17")                      # list and properties columns own a `sheet@column` sub-sheet
+_COLUMN_FIELDS = {"name", "type", "typeStr", "opt", "default", "at", "display", "kind", "sub"}
+_COLUMN_OPS = {"add": {"name", "type", "typeStr", "opt", "default", "at", "display", "kind", "sub"},
+               "remove": {"name", "force"}, "rename": {"name", "to"},
+               "retype": {"name", "type", "typeStr", "convert", "opt", "display", "kind"}, "move": {"name", "at"}}
+_LOSSLESS = {("3", "4"), ("0", "1"), ("1", "0"), ("1", "13"), ("13", "1"), ("11", "3"), ("3", "11"),
+             ("6", "1"), ("1", "6"), ("6", "6")}
+_PROP_FLAGS = ("hasGroup", "hasIndex", "hide", "isProps")
+
+
+def _infer_type(value: Any) -> str | None:
+    """The CastleDB type string a plain Python value is stored as, None when it cannot be told."""
+    for kind, code in ((bool, "2"), (int, "3"), (float, "4"), (str, "1")):
+        if isinstance(value, kind):
+            return code
+    return None
+
+
+def _check_name(name: Any, what: str) -> None:
+    if not isinstance(name, str) or not _IDENT.match(name):
+        raise CdbError(f"{what} name {name!r} must start with a letter or underscore and continue with letters, digits or underscores")
+
+
+def _code(type_str: Any) -> str:
+    return str(type_str).partition(":")[0]
+
+
+def _norm_type(type_str: Any, where: str) -> str:
+    if isinstance(type_str, int) and not isinstance(type_str, bool):
+        type_str = str(type_str)
+    if not isinstance(type_str, str) or not type_str:
+        raise CdbError(f"{where}: a column type is a CastleDB type string such as \"4\" or \"6:item\", not {type_str!r}")
+    return type_str
+
+
+def _describe(column: dict[str, Any]) -> str:
+    return f"type {column.get('typeStr')} ({_TYPE_NAMES.get(_code(column.get('typeStr')), 'unknown')}{', optional' if column.get('opt') else ''})"
+
+
+def _make_column(name: str, type_str: str, opt: Any, display: Any, kind: Any) -> dict[str, Any]:
+    column: dict[str, Any] = {"name": name, "typeStr": type_str}
+    if opt:
+        column["opt"] = True
+    if display is not _MISSING:
+        column["display"] = display
+    if kind is not _MISSING:
+        column["kind"] = kind
+    return column
+
+
+def _same_definition(existing: dict[str, Any], wanted: dict[str, Any], attrs: list[str]) -> bool:
+    return (existing.get("typeStr") == wanted["typeStr"] and bool(existing.get("opt")) == bool(wanted.get("opt"))
+            and all(existing.get(attr, _MISSING) == wanted[attr] for attr in attrs))
+
+
+def _column_signature(column: dict[str, Any]) -> dict[str, Any]:
+    """A column without its name and with `opt: false` written as absent, for comparing definitions."""
+    out = {key: value for key, value in column.items() if key != "name"}
+    if not out.get("opt"):
+        out.pop("opt", None)
+    return out
+
+
+def _column_spec(spec: Any, where: str) -> dict[str, Any]:
+    """A column definition of a patch document or `add_sheet`, normalised."""
+    if not isinstance(spec, dict):
+        raise CdbError(f"{where}: a column definition is an object, not {_kind(spec)}")
+    extra = _set(spec) - _COLUMN_FIELDS
+    if extra:
+        raise CdbError(f"{where}: a column definition does not take {sorted(extra)}; it takes {sorted(_COLUMN_FIELDS - {'typeStr'})}")
+    if "name" not in spec:
+        raise CdbError(f"{where}: a column definition needs a 'name'")
+    if "type" in spec and "typeStr" in spec:
+        raise CdbError(f"{where}: column {spec['name']!r} has both 'type' and 'typeStr'")
+    type_str = spec.get("type", spec.get("typeStr"))
+    if type_str is None:
+        raise CdbError(f"{where}: column {spec['name']!r} needs a 'type'")
+    return {"name": spec["name"], "type": type_str, "opt": spec.get("opt", True), "default": spec.get("default", _MISSING),
+            "at": spec.get("at"), "display": spec.get("display", _MISSING), "kind": spec.get("kind", _MISSING),
+            "sub": spec.get("sub")}
+
+
+def _attr_values(source: dict[str, Any]) -> dict[str, Any]:
+    return {attr: source.get(attr, _MISSING) for attr in ("display", "kind")}
+
+
+def _apply_attrs(column: dict[str, Any], display: Any, kind: Any) -> None:
+    for attr, value in (("display", display), ("kind", kind)):
+        if value is _MISSING:
+            continue
+        if is_remove_marker(value):
+            column.pop(attr, None)
+        else:
+            column[attr] = value
+
+
+def _index(value: Any, size: int, what: str, where: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= size:
+        raise CdbError(f"{where}: {what} must be a position 0..{size}, not {value!r}")
+    return value
+
+
+def _map_converter(rule: dict[str, Any], where: str) -> Callable[[Any], Any]:
+    extra = _set(rule) - {"map", "default"}
+    if extra or not isinstance(rule.get("map", {}), dict):
+        raise CdbError(f"{where}: convert takes {{\"map\": {{old: new}}, \"default\": value}}, not {rule!r}")
+    mapping = rule.get("map", {})
+
+    def convert(value: Any) -> Any:
+        key = value if isinstance(value, str) else json.dumps(value)
+        if key in mapping:
+            return copy.deepcopy(mapping[key])
+        if "default" in rule:
+            return copy.deepcopy(rule["default"])
+        raise CdbError(f"{where}: convert has no entry for {value!r}; add it to 'map' or give a 'default'")
+    return convert
+
+
+def _auto_converter(old: dict[str, Any], new: dict[str, Any], where: str) -> Callable[[Any], Any]:
+    """The conversion between two column types that cannot lose a value silently, else `CdbError`."""
+    (oc, _, oa), (nc, _, na) = str(old["typeStr"]).partition(":"), str(new["typeStr"]).partition(":")
+    hint = "; give convert={'map': {...}} for an explicit rule, or convert='drop' to discard the values"
+
+    def refuse(reason: str = "") -> CdbError:
+        return CdbError(f"{where}: no lossless conversion from {_describe(old)} to {_describe(new)}{reason}{hint}")
+
+    if oc == nc and oc in ("5", "10"):
+        old_names, new_names = _values(oa), _values(na)
+
+        def remap(value: Any) -> Any:
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise CdbError(f"{where}: {value!r} is not a {_TYPE_NAMES[oc]} value of the old type")
+            bits = [value] if oc == "5" else [bit for bit in range(value.bit_length()) if value >> bit & 1]
+            result = [] if oc == "10" else None
+            for bit in bits:
+                if bit >= len(old_names):
+                    raise CdbError(f"{where}: {value!r} is outside the old type's {len(old_names)} names")
+                name = old_names[bit]
+                if name not in new_names:
+                    raise refuse(f" ({name!r} does not exist in the new type)")
+                result = new_names.index(name) if oc == "5" else result + [new_names.index(name)]
+            return result if oc == "5" else sum(1 << bit for bit in result)
+        return remap
+    if oc == nc and oc not in ("6",):
+        raise refuse()
+    if (oc, nc) in _LOSSLESS:
+        return lambda value: value
+    if (oc, nc) in (("4", "3"), ("2", "3")):
+        def to_int(value: Any) -> Any:
+            if isinstance(value, float) and not value.is_integer():
+                raise refuse(f" ({value!r} is not a whole number)")
+            return int(value)
+        return to_int
+    if (oc, nc) == ("3", "1") or (oc, nc) == ("4", "1"):
+        return lambda value: str(value)
+    if (oc, nc) == ("2", "1"):
+        return lambda value: "true" if value else "false"
+    if (oc, nc) == ("5", "1"):
+        names = _values(oa)
+
+        def enum_name(value: Any) -> Any:
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < len(names):
+                raise CdbError(f"{where}: {value!r} is not a valid enum index of the old type")
+            return names[value]
+        return enum_name
+    if (oc, nc) == ("1", "5"):
+        names = _values(na)
+
+        def enum_index(value: Any) -> Any:
+            if value not in names:
+                raise refuse(f" ({value!r} is not one of {_show(names)})")
+            return value
+        return enum_index
+    raise refuse()
+
+
 class Sheet:
     """One table. A thin live view onto the sheet's parsed JSON object."""
 
@@ -528,26 +730,43 @@ class Sheet:
                 raise
             return default
 
-    def set(self, key_value: Any, path: str, value: Any) -> dict[str, Any]:
+    def set(self, key_value: Any, path: str, value: Any, *, create: bool = False, type: Any = None) -> dict[str, Any]:
         """Replace one value inside a line, leaving everything around it alone:
         `sheet.set("RapierBase", "strikeChain[2].power[0]", 40)`. The last
         segment may name a field the line does not have yet, as long as the
-        sheet has such a column. Into an enum column you may set the
+        sheet has such a column; a column the sheet lacks raises `CdbError`
+        pointing at `add_column`, or with `create=True` is added first (optional,
+        of `type`, which defaults to the CastleDB type of a bool/int/float/string
+        `value`). Into an enum column you may set the
         constructor name, into a flags column a list of flag names, into a
         custom-type column a tuple `("Case", arg...)`; they are converted to
         what the file stores and an invalid one raises `CdbError` saying
         precisely what is wrong. Returns the line."""
-        container, last, columns, _ = self._descend(key_value, path)
+        container, last, columns, owner = self._descend(key_value, path)
         kind, where = last[0], last[1]
         if kind == "field":
             if not isinstance(container, dict):
                 raise self._error(key_value, path, f"cannot set field {where!r}: the value before it is not an object")
             column = next((c for c in columns or () if c["name"] == where), None)
+            added: Sheet | None = None
             if where not in container and columns is not None:
                 names = [column["name"] for column in columns]
                 if where not in names and where not in self._implicit():
-                    raise self._error(key_value, path, f"no column {where!r}; columns: {_show(names)}")
-            container[where] = self._coerce(column, value, key_value, path)
+                    if not create or self.db is None or owner not in self.db:
+                        raise self._error(key_value, path, f"no column {where!r}; columns: {_show(names)}; "
+                                                           f"add it with add_column({where!r}, <type>) or pass create=True")
+                    type_str = type if type is not None else _infer_type(value)
+                    if type_str is None:
+                        raise self._error(key_value, path, f"cannot infer the column type of {_kind(value)}; pass type=")
+                    added = self.db[owner]
+                    added.add_column(where, type_str)
+                    column = added.column(where)
+            try:
+                container[where] = self._coerce(column, value, key_value, path)
+            except Exception:
+                if added is not None:
+                    added.remove_column(where, force=True)
+                raise
         else:
             items, index = self._position(container, last, key_value, path)
             items[index] = value
@@ -637,13 +856,16 @@ class Sheet:
 
     def edit(self, key_value: Any, operations: list[dict[str, Any]]) -> dict[str, Any]:
         """Run a list of path operations on one line, as a patch document's
-        `"edit"` does: `{"op": "set", "path": ..., "value": ...}`, `unset`
-        (`path`), `append` (`path`, `value`), `insert` (`path`, `at`, `value`),
+        `"edit"` does: `{"op": "set", "path": ..., "value": ...}` (with
+        `"create": true` and optionally `"type"` to add a missing column),
+        `unset` (`path`), `append` (`path`, `value`), `insert` (`path`, `at`, `value`),
         `remove` (`path` ending in `[n]`/`[field=value]`) and `merge` (`path`,
         `value`: list, optional `key`). All or nothing: a failing operation
-        restores the line and names the operation."""
+        restores the line (and any column a `create` added) and names the operation."""
         line = self.find(key_value)
         backup = copy.deepcopy(line)
+        creates = self.db is not None and any(isinstance(op, dict) and op.get("create") for op in operations)
+        schema = copy.deepcopy(self.db.data["sheets"]) if creates else None
         try:
             for number, operation in enumerate(operations):
                 try:
@@ -651,12 +873,16 @@ class Sheet:
                 except CdbError as error:
                     raise CdbError(f"edit #{number} {operation!r}: {error}") from None
         except Exception:
+            if schema is not None:
+                self.db.data["sheets"][:] = schema
+                self.db._index.clear()
+                line = self.db[self.name].find(key_value)
             line.clear()
             line.update(backup)
             raise
         return line
 
-    _OPERATIONS = {"set": {"value"}, "unset": _set(), "append": {"value"}, "insert": {"at", "value"},
+    _OPERATIONS = {"set": {"value", "create", "type"}, "unset": _set(), "append": {"value"}, "insert": {"at", "value"},
                    "remove": _set(), "merge": {"value", "key"}}
 
     def _run(self, key_value: Any, operation: Any) -> None:
@@ -668,13 +894,13 @@ class Sheet:
         extra = _set(operation) - {"op", "path"} - self._OPERATIONS[verb]
         if extra:
             raise CdbError(f"{verb} does not take {sorted(extra)}")
-        required = self._OPERATIONS[verb] - {"key"}
+        required = self._OPERATIONS[verb] - {"key", "create", "type"}
         missing = required - _set(operation)
         if missing:
             raise CdbError(f"{verb} needs {sorted(missing)}")
         value = copy.deepcopy(operation.get("value"))
         if verb == "set":
-            self.set(key_value, path, value)
+            self.set(key_value, path, value, create=bool(operation.get("create", False)), type=operation.get("type"))
         elif verb == "unset":
             self.remove_field(key_value, path)
         elif verb == "append":
@@ -799,6 +1025,328 @@ class Sheet:
                 current = items[index]
         return current, segments[-1], columns, sheet_name
 
+    # -- schema: columns, properties, separators ---------------------------
+
+    def _db(self) -> "CastleDB":
+        if self.db is None:
+            raise CdbError(f"{self.name}: schema changes need a sheet that belongs to a CastleDB")
+        return self.db
+
+    def column(self, name: str) -> dict[str, Any]:
+        """The live column object called `name`; `CdbError` listing the columns when there is none."""
+        for column in self.columns:
+            if column["name"] == name:
+                return column
+        names = [column["name"] for column in self.columns]
+        raise CdbError(f"{self.name}: no column {name!r}{_near(name, names)}; columns: {_show(names)}")
+
+    def add_column(self, name: str, type: Any, *, opt: bool = True, default: Any = _MISSING, at: int | None = None,
+                   display: Any = _MISSING, kind: Any = _MISSING, sub: dict[str, Any] | None = None,
+                   conflict: str = "error") -> bool:
+        """Add a column: `type` is a CastleDB type string (`"3"` int, `"4"` float, `"6:item"` reference,
+        `"8"` list, `"5:A,B"` enum...). The column is optional (`opt`) by default, so a line without a
+        value for it stays valid and code that does not know the column ignores it. `default`, when given,
+        becomes the value of the column in every existing line that has none (for a column of a
+        sub-sheet such as `weapon@strikeChain`, in every nested item). `at` is the column position
+        (default: last). A list or properties column creates its `sheet@column` sub-sheet, with the
+        columns and props of `sub={"columns": [...], "props": {...}}` (default: none).
+
+        Adding a column that already exists with the same definition does nothing (False). A different
+        definition raises `CdbError`, or with `conflict="keep"` keeps the existing column and records a
+        note (the runtime logs it as a warning). Nothing changes when anything is invalid. Returns
+        whether a column was added."""
+        db = self._db()
+        _check_name(name, "column")
+        where = f"{self.name}.{name}"
+        type_str = _norm_type(type, where)
+        column = _make_column(name, type_str, opt, display, kind)
+        given = [attr for attr, value in (("display", display), ("kind", kind)) if value is not _MISSING]
+        existing = next((c for c in self.columns if c["name"] == name), None)
+        if existing is not None:
+            if _same_definition(existing, column, given):
+                return False
+            message = f"{where} already exists as {_describe(existing)}; it cannot be added as {_describe(column)}"
+            if conflict == "keep":
+                db._events.append(("note", message + "; the earlier definition stays"))
+                return False
+            raise CdbError(message + "; use retype_column to change it")
+        if name in self._implicit():
+            raise CdbError(f"{where}: {name!r} is a built-in field of this sheet and cannot be a column")
+        db._check_type(type_str, where)
+        code = _code(type_str)
+        position = len(self.columns) if at is None else _index(at, len(self.columns), "at", where)
+        rows = db._rows(self.name)
+        if code == "0" and rows:
+            raise CdbError(f"{where}: a unique-id column cannot be added to a sheet that has {len(rows)} lines (they would share one id)")
+        if sub is not None and code not in _SUB_CODES:
+            raise CdbError(f"{where}: 'sub' only applies to list (8) and properties (17) columns")
+        sub_name = f"{self.name}@{name}"
+        created: list[dict[str, Any]] = []
+        refs: list[tuple[str, str]] = []
+        if code in _SUB_CODES:
+            if sub_name in db:
+                if sub and sub.get("columns"):
+                    raise CdbError(f"{where}: the sheet {sub_name!r} already exists")
+            else:
+                created = db._build_sheets(sub_name, (sub or {}).get("columns", ()), (sub or {}).get("props"), None,
+                                           owner=code, refs=refs)
+        size = len(db.data["sheets"])
+        db.data["sheets"].extend(created)
+        try:
+            db._settle(refs)
+            value = self._checked_default(column, default, where) if default is not _MISSING else _MISSING
+        except Exception:
+            del db.data["sheets"][size:]
+            raise
+        self.columns.insert(position, column)
+        if value is not _MISSING:
+            for row in rows:
+                if name not in row:
+                    row[name] = copy.deepcopy(value)
+            db._events.append(("filled", self.name, name))
+        return True
+
+    def _checked_default(self, column: dict[str, Any], default: Any, where: str) -> Any:
+        value = _coerce_value(self.db, column, copy.deepcopy(default), where)
+        problems: list[Problem] = []
+        self.db._check_value(self, column, value, None, self.name, column["name"], problems, {})
+        if problems:
+            raise CdbError(f"{where}: default {default!r}: " + "; ".join(problem.message for problem in problems))
+        return value
+
+    def remove_column(self, name: str, *, force: bool = False, missing_ok: bool = False) -> bool:
+        """Remove a column and its value from every line (a list or properties column also removes its
+        sub-sheets). Refused (`CdbError`) while another sheet has a reference column (`6:sheet`) to the
+        sheet this unique-id column identifies or to the removed sub-sheets, unless `force`. A column
+        that does not exist raises unless `missing_ok` (returns False). Returns whether one was removed."""
+        db = self._db()
+        if missing_ok and not any(c["name"] == name for c in self.columns):
+            return False
+        column = self.column(name)
+        code = _code(column["typeStr"])
+        owned = db._descendants(f"{self.name}@{name}") if code in _SUB_CODES else _set()
+        if not force:
+            targets = owned | ({self.name} if code == "0" and "@" not in self.name else _set())
+            refs = db._references(targets, exclude=owned)
+            if refs:
+                raise CdbError(f"{self.name}.{name} cannot be removed: referenced by {_show(refs)}; pass force=True to remove it anyway")
+        for row in db._rows(self.name):
+            row.pop(name, None)
+        self.columns.remove(column)
+        if owned:
+            db.data["sheets"][:] = [raw for raw in db.data["sheets"] if raw["name"] not in owned]
+            db._index.clear()
+        props = self.data.get("props", {})
+        for prop in ("displayColumn", "displayIcon"):
+            if props.get(prop) == name:
+                del props[prop]
+        db._events.append(("removed", self.name, name))
+        return True
+
+    def rename_column(self, name: str, new_name: str) -> None:
+        """Rename a column and the value in every line (and the sub-sheets of a list or properties
+        column, the `displayColumn`/`displayIcon` props and reference columns that name those
+        sub-sheets)."""
+        db = self._db()
+        column = self.column(name)
+        _check_name(new_name, "column")
+        if any(c["name"] == new_name for c in self.columns):
+            raise CdbError(f"{self.name}: cannot rename {name!r} to {new_name!r}: that column already exists")
+        if new_name in self._implicit():
+            raise CdbError(f"{self.name}: {new_name!r} is a built-in field of this sheet and cannot be a column")
+        if name == new_name:
+            return
+        for row in db._rows(self.name):
+            if name in row:
+                items = [(new_name if key == name else key, value) for key, value in row.items()]
+                row.clear()
+                row.update(items)
+        column["name"] = new_name
+        props = self.data.get("props", {})
+        for prop in ("displayColumn", "displayIcon"):
+            if props.get(prop) == name:
+                props[prop] = new_name
+        if _code(column["typeStr"]) in _SUB_CODES:
+            old_prefix, new_prefix = f"{self.name}@{name}", f"{self.name}@{new_name}"
+            for raw in db.data["sheets"]:
+                if raw["name"] == old_prefix or raw["name"].startswith(old_prefix + "@"):
+                    raw["name"] = new_prefix + raw["name"][len(old_prefix):]
+                for other in raw["columns"]:
+                    code, _, argument = str(other.get("typeStr", "")).partition(":")
+                    if code == "6" and (argument == old_prefix or argument.startswith(old_prefix + "@")):
+                        other["typeStr"] = f"6:{new_prefix}{argument[len(old_prefix):]}"
+            db._index.clear()
+        db._events.append(("renamed", self.name, name, new_name))
+
+    def retype_column(self, name: str, type: Any = None, *, convert: Any = None, opt: bool | None = None,
+                      display: Any = _MISSING, kind: Any = _MISSING) -> bool:
+        """Change a column's `type` (a CastleDB type string; None keeps it), its `opt`ionality, or its
+        `display`/`kind` attributes (`{"$remove": true}` drops one). Existing values are converted by
+        `convert`:
+
+        * None / `"auto"`: only conversions that cannot lose a value silently: int -> float, int/float ->
+          string, id <-> string <-> file, bool -> int/string, reference -> string and string -> reference
+          (every value must name a line), enum -> string, string -> enum (every value must be a name),
+          enum -> enum and flags -> flags with other or more names (every value in use must keep a
+          counterpart), float -> int (only whole numbers). Anything else raises `CdbError` naming
+          what to pass instead.
+        * `{"map": {old: new, ...}, "default": value}`: an explicit table (keys are the old value, or its
+          JSON text for non-strings; unmapped values use `default`, or raise without one).
+        * `"drop"`: discard the values.
+        * a function `value -> new value` (Python only).
+
+        Converted values are checked against the new type and the unique-id rule; nothing changes unless
+        all of them pass. A list or properties column cannot change type (remove it and add another).
+        Returns whether anything changed."""
+        db = self._db()
+        column = self.column(name)
+        where = f"{self.name}.{name}"
+        old_type = column["typeStr"]
+        new_type = old_type if type is None else _norm_type(type, where)
+        new = dict(column)
+        new["typeStr"] = new_type
+        if opt is not None:
+            new.pop("opt", None)
+            if opt:
+                new["opt"] = True
+        _apply_attrs(new, display, kind)
+        if new == column:
+            return False
+        rows = db._rows(self.name)
+        plan: list[tuple[dict[str, Any], Any]] = []
+        if new_type != old_type:
+            db._check_type(new_type, where)
+            if _code(old_type) in _SUB_CODES or _code(new_type) in _SUB_CODES:
+                raise CdbError(f"{where}: a list or properties column cannot change type ({old_type} -> {new_type}); "
+                               "remove the column and add the new one")
+            plan = self._convert_plan(column, new, rows, convert, where)
+        elif not new.get("opt") and column.get("opt") and _code(new_type) in ("0", "2", "3", "4", "8", "17"):
+            nulls = [row for row in rows if name in row and row[name] is None]
+            if nulls:
+                raise CdbError(f"{where}: {len(nulls)} lines hold null, which a non-optional {_describe(new)} column cannot")
+        for row, value in plan:
+            if value is _MISSING:
+                row.pop(name, None)
+            else:
+                row[name] = value
+        column.clear()
+        column.update(new)
+        return True
+
+    def _convert_plan(self, old: dict[str, Any], new: dict[str, Any], rows: list[dict[str, Any]], convert: Any,
+                      where: str) -> list[tuple[dict[str, Any], Any]]:
+        name = old["name"]
+        holders = [row for row in rows if name in row]
+        if convert == "drop":
+            return [(row, _MISSING) for row in holders]
+        if convert is None or convert == "auto":
+            function = _auto_converter(old, new, where)
+        elif callable(convert):
+            function = convert
+        elif isinstance(convert, dict):
+            function = _map_converter(convert, where)
+        else:
+            raise CdbError(f"{where}: convert is 'auto', 'drop', {{\"map\": {{...}}}} or a function, not {convert!r}")
+        plan: list[tuple[dict[str, Any], Any]] = []
+        for row in holders:
+            value = row[name]
+            if value is None:
+                plan.append((row, None))
+                continue
+            try:
+                converted = function(copy.deepcopy(value))
+            except CdbError:
+                raise
+            except (TypeError, ValueError, KeyError) as error:
+                raise CdbError(f"{where}: cannot convert {value!r}: {error}") from None
+            plan.append((row, _coerce_value(self.db, new, converted, where)))
+        problems: list[Problem] = []
+        cache: dict[str, set[Any] | None] = {}
+        for row, value in plan:
+            self.db._check_value(self, new, value, None, self.name, name, problems, cache)
+        if problems:
+            raise CdbError(f"{where}: converting to {_describe(new)} produces invalid values: "
+                           + "; ".join(problem.message for problem in problems[:3]) + (" ..." if len(problems) > 3 else ""))
+        if _code(new["typeStr"]) == "0":
+            values = [value for _, value in plan]
+            if any(not isinstance(v, str) or v == "" for v in values) or len(_set(values)) != len(values):
+                raise CdbError(f"{where}: a unique-id column needs non-empty values that differ from each other")
+        return plan
+
+    def move_column(self, name: str, at: int) -> None:
+        """Move a column to position `at` (0 is first)."""
+        column = self.column(name)
+        _index(at, len(self.columns) - 1, "at", f"{self.name}.{name}")
+        self.columns.remove(column)
+        self.columns.insert(at, column)
+
+    def edit_props(self, changes: dict[str, Any]) -> None:
+        """Change the sheet's `props`: each key is replaced, an object merges, `{"$remove": true}`
+        removes a key. `displayColumn`/`displayIcon` must name a column, `separatorTitles` is a list of
+        strings and `hasGroup`/`hasIndex`/`hide`/`isProps` are true/false."""
+        if not isinstance(changes, dict):
+            raise CdbError(f"{self.name}: props changes are an object, not {_kind(changes)}")
+        merged = copy.deepcopy(self.data.get("props", {}))
+        _merge_object(merged, changes)
+        names = [column["name"] for column in self.columns]
+        for prop in ("displayColumn", "displayIcon"):
+            if prop in merged and merged[prop] not in names:
+                raise CdbError(f"{self.name}: props {prop} {merged[prop]!r} is not a column{_near(merged[prop], names)}; columns: {_show(names)}")
+        titles = merged.get("separatorTitles", [])
+        if not isinstance(titles, list) or not all(isinstance(title, str) for title in titles):
+            raise CdbError(f"{self.name}: props separatorTitles must be a list of strings")
+        for prop in _PROP_FLAGS:
+            if prop in merged and not isinstance(merged[prop], bool):
+                raise CdbError(f"{self.name}: props {prop} must be true or false, not {merged[prop]!r}")
+        self.data["props"] = merged
+
+    def set_separators(self, positions: list[int]) -> None:
+        """Replace the separator positions (the index of the line each group starts at, ascending,
+        `0..len(lines)`); there is one per `separatorTitles` entry."""
+        if (not isinstance(positions, list) or any(isinstance(p, bool) or not isinstance(p, int) for p in positions)
+                or positions != sorted(positions) or any(not 0 <= p <= len(self.lines) for p in positions)):
+            raise CdbError(f"{self.name}: separators are ascending line positions 0..{len(self.lines)}, not {positions!r}")
+        self.data["separators"] = list(positions)
+
+    def _check_structure(self) -> None:
+        """`CdbError` when `separators` and `props.separatorTitles` disagree."""
+        titles = self.data.get("props", {}).get("separatorTitles", [])
+        separators = self.data.get("separators")
+        if isinstance(titles, list) and isinstance(separators, list) and len(titles) != len(separators):
+            raise CdbError(f"{self.name}: {len(separators)} separators but {len(titles)} separatorTitles")
+
+    def _column_op(self, operation: Any, conflict: str) -> None:
+        """One entry of a patch document's `columns` list."""
+        if not isinstance(operation, dict) or operation.get("op") not in _COLUMN_OPS:
+            raise CdbError(f"a column operation is an object with 'op' one of {_show(_COLUMN_OPS)}")
+        verb = operation["op"]
+        extra = _set(operation) - {"op"} - _COLUMN_OPS[verb]
+        if extra:
+            raise CdbError(f"{verb} does not take {sorted(extra)}; it takes {sorted(_COLUMN_OPS[verb])}")
+        if "name" not in operation:
+            raise CdbError(f"{verb} needs a 'name'")
+        name = operation["name"]
+        if verb == "add":
+            spec = _column_spec({key: value for key, value in operation.items() if key != "op"}, self.name)
+            self.add_column(name, spec["type"], opt=spec["opt"], default=spec["default"], at=spec["at"],
+                            display=spec["display"], kind=spec["kind"], sub=spec["sub"], conflict=conflict)
+        elif verb == "remove":
+            self.remove_column(name, force=bool(operation.get("force", False)))
+        elif verb == "rename":
+            if "to" not in operation:
+                raise CdbError("rename needs 'to'")
+            self.rename_column(name, operation["to"])
+        elif verb == "move":
+            if "at" not in operation:
+                raise CdbError("move needs 'at'")
+            self.move_column(name, operation["at"])
+        else:
+            if "type" in operation and "typeStr" in operation:
+                raise CdbError("retype takes 'type' or 'typeStr', not both")
+            self.retype_column(name, operation.get("type", operation.get("typeStr")), convert=operation.get("convert"),
+                               opt=operation.get("opt"), display=operation.get("display", _MISSING),
+                               kind=operation.get("kind", _MISSING))
+
     def remove(self, key_value: Any) -> dict[str, Any]:
         index = self.index_of(key_value)
         line = self.lines.pop(index)
@@ -821,6 +1369,12 @@ class CastleDB:
         self._index: dict[str, Sheet] = {}
         # (sheet, new key) -> source key of lines made by `Sheet.clone`: a copy inherits its source's problems.
         self._cloned: dict[tuple[str, Any], Any] = {}
+        # Schema changes made so far, for the runtime's overlap warnings: ("removed", sheet, column),
+        # ("renamed", sheet, old, new), ("filled", sheet, column), ("note", message).
+        self._events: list[tuple] = []
+        # While not None, reference columns added by schema operations are verified together at the end
+        # of `apply` (they may name sheets the same document creates).
+        self._deferred: list[tuple[str, str]] | None = None
 
     @classmethod
     def loads(cls, text: str | bytes) -> "CastleDB":
@@ -864,9 +1418,205 @@ class CastleDB:
     def __iter__(self) -> Iterator[Sheet]:
         return iter(self.sheets)
 
+    # -- sheets and columns ---------------------------------------------------
+
+    def _rows(self, name: str) -> list[dict[str, Any]]:
+        """The live row objects of sheet `name`: its lines, or for `sheet@column` the items of that list (or
+        object) in every line of the parent."""
+        parts = name.split("@")
+        if parts[0] not in self:
+            return []
+        containers: list[Any] = [line for line in self[parts[0]].lines if isinstance(line, dict)]
+        for part in parts[1:]:
+            nested: list[Any] = []
+            for container in containers:
+                value = container.get(part)
+                if isinstance(value, list):
+                    nested.extend(item for item in value if isinstance(item, dict))
+                elif isinstance(value, dict):
+                    nested.append(value)
+            containers = nested
+        return containers
+
+    def _descendants(self, name: str) -> set[str]:
+        """`name` and the sub-sheets below it, as far as they exist."""
+        return {raw["name"] for raw in self.data["sheets"] if raw["name"] == name or raw["name"].startswith(name + "@")}
+
+    def _references(self, targets: set[str], exclude: Any = ()) -> list[str]:
+        """`sheet.column` of every reference column (`6:target`) to one of `targets`, outside `exclude`."""
+        found = []
+        for raw in self.data["sheets"]:
+            if raw["name"] in exclude:
+                continue
+            for column in raw["columns"]:
+                code, _, argument = str(column.get("typeStr", "")).partition(":")
+                if code == "6" and argument in targets:
+                    found.append(f"{raw['name']}.{column['name']}")
+        return found
+
+    def _check_type(self, type_str: str, where: str, refs: list[tuple[str, str]] | None = None) -> None:
+        """`CdbError` when `type_str` cannot be a column type. A reference's target sheet is verified
+        straight away, or by `_settle` once the sheets it may name exist (`refs` collects them)."""
+        code, _, argument = type_str.partition(":")
+        if code not in _TYPE_NAMES:
+            known = ", ".join(f"{c} {n}" for c, n in _TYPE_NAMES.items())
+            raise CdbError(f"{where}: unknown column type {type_str!r}; the codes are {known}")
+        if code in ("5", "10"):
+            names = _values(argument)
+            if not names or "" in names or len(_set(names)) != len(names):
+                raise CdbError(f"{where}: type {type_str!r} needs distinct names, as in \"{code}:A,B\"")
+        elif code == "6":
+            if not argument:
+                raise CdbError(f"{where}: a reference column names its sheet, as in \"6:item\"")
+            if refs is None:
+                self._settle([(argument, where)])
+            else:
+                refs.append((argument, where))
+        elif code == "9" and argument not in self.custom_types():
+            raise CdbError(f"{where}: custom type {argument!r} is not declared in the document's customTypes{_near(argument, self.custom_types())}")
+
+    def _settle(self, refs: list[tuple[str, str]] | None) -> None:
+        """Verify reference targets now, or leave them for the end of `apply` while one is running."""
+        for argument, where in refs or ():
+            if self._deferred is not None:
+                self._deferred.append((argument, where))
+            elif argument not in self:
+                names = [raw["name"] for raw in self.data["sheets"]]
+                raise CdbError(f"{where}: refers to sheet {argument!r}, which does not exist{_near(argument, names)}")
+
+    @staticmethod
+    def _base_props(owner: str | None) -> dict[str, Any]:
+        """The props a new sheet starts with: sub-sheets are hidden, and a properties sub-sheet says so."""
+        props: dict[str, Any] = {"separatorTitles": []}
+        if owner is not None:
+            props["hide"] = True
+            if owner == "17":
+                props["isProps"] = True
+        return props
+
+    @staticmethod
+    def _props_delta(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+        delta = {key: copy.deepcopy(value) for key, value in new.items() if old.get(key, _MISSING) != value}
+        delta.update({key: {REMOVE_KEY: True} for key in old if key not in new})
+        return delta
+
+    def _build_sheets(self, name: str, specs: Any, props: Any, separators: Any, *, owner: str | None = None,
+                      refs: list[tuple[str, str]]) -> list[dict[str, Any]]:
+        """The data of a new sheet and, below it, the sub-sheets of its list and properties columns; nothing
+        is added to the document."""
+        where = f"sheet {name!r}"
+        if not isinstance(specs, (list, tuple)):
+            raise CdbError(f"{where}: 'columns' is a list of column definitions, not {_kind(specs)}")
+        columns: list[dict[str, Any]] = []
+        nested: list[dict[str, Any]] = []
+        seen: set[str] = _set()
+        for raw in specs:
+            spec = _column_spec(raw, where)
+            if spec["default"] is not _MISSING or spec["at"] is not None:
+                raise CdbError(f"{where}: column {spec['name']!r}: 'default' and 'at' only apply when adding a column to an existing sheet")
+            column_name = spec["name"]
+            _check_name(column_name, "column")
+            if column_name in seen:
+                raise CdbError(f"{where}: column {column_name!r} is defined twice")
+            seen.add(column_name)
+            type_str = _norm_type(spec["type"], f"{name}.{column_name}")
+            self._check_type(type_str, f"{name}.{column_name}", refs)
+            columns.append(_make_column(column_name, type_str, spec["opt"], spec["display"], spec["kind"]))
+            code = _code(type_str)
+            sub = spec["sub"]
+            if code in _SUB_CODES:
+                sub = {} if sub is None else sub
+                if not isinstance(sub, dict) or _set(sub) - {"columns", "props"}:
+                    raise CdbError(f"{where}: column {column_name!r}: 'sub' is {{\"columns\": [...], \"props\": {{...}}}}")
+                nested.extend(self._build_sheets(f"{name}@{column_name}", sub.get("columns", ()), sub.get("props"), None,
+                                                 owner=code, refs=refs))
+            elif sub is not None:
+                raise CdbError(f"{where}: column {column_name!r}: 'sub' only applies to list (8) and properties (17) columns")
+        base = self._base_props(owner)
+        if props is not None:
+            if not isinstance(props, dict):
+                raise CdbError(f"{where}: props is an object, not {_kind(props)}")
+            _merge_object(base, copy.deepcopy(props))
+        return [{"name": name, "columns": columns, "lines": [], "separators": list(separators or []), "props": base}, *nested]
+
+    def add_sheet(self, name: str, columns: Any = (), *, props: dict[str, Any] | None = None,
+                  separators: list[int] | None = None, lines: Any = (), conflict: str = "error") -> Sheet:
+        """Add a sheet. `columns` are column definitions `{"name": ..., "type": "3", "opt": true}` (as
+        `Sheet.add_column`, without `default`/`at`; a list or properties column carries its sub-sheet as
+        `"sub": {"columns": [...]}`); `lines` are its initial lines, checked like `validate`; `props` and
+        `separators` as in the file. The sheet goes last. A sheet that already exists with the same
+        columns and props is returned as it is (`lines` are ignored); a different one raises `CdbError`, or
+        with `conflict="keep"` stays and records a note. Nothing changes when anything is invalid."""
+        if isinstance(name, str) and "@" in name:
+            raise CdbError(f"{name!r}: a sub-sheet is created by the list or properties column that owns it")
+        _check_name(name, "sheet")
+        outer = self._deferred
+        refs: list[tuple[str, str]] = []
+        built = self._build_sheets(name, columns, props, None, refs=refs)
+        if name in self:
+            same = all(raw["name"] in self and [(c["name"], _column_signature(c)) for c in raw["columns"]]
+                       == [(c["name"], _column_signature(c)) for c in self[raw["name"]].columns]
+                       and raw["props"] == self[raw["name"]].data.get("props") for raw in built)
+            if same:
+                return self[name]
+            message = f"sheet {name!r} already exists with other columns or props"
+            if conflict == "keep":
+                self._events.append(("note", message + "; the earlier definition stays"))
+                return self[name]
+            raise CdbError(message)
+        taken = [raw["name"] for raw in built if raw["name"] in self]
+        if taken:
+            raise CdbError(f"{name!r}: sheet {taken[0]!r} already exists")
+        size = len(self.data["sheets"])
+        self.data["sheets"].extend(built)
+        try:
+            self._settle(refs)
+            sheet = self[name]
+            sheet.edit_props({})
+            for line in lines:
+                sheet.add(copy.deepcopy(line))
+            if separators is not None:
+                sheet.set_separators(list(separators))
+            if outer is None:
+                sheet._check_structure()
+            problems: list[Problem] = []
+            self._check_sheet(sheet, problems, {})
+            problems = [p for p in problems if p.kind != "dangling-ref"]
+            if problems:
+                raise CdbError(f"sheet {name!r}: " + "; ".join(str(p) for p in problems[:3]))
+        except Exception:
+            del self.data["sheets"][size:]
+            self._index.clear()
+            raise
+        return sheet
+
+    def remove_sheet(self, name: str, *, force: bool = False, missing_ok: bool = False) -> bool:
+        """Remove a sheet with its lines and sub-sheets. Refused (`CdbError`) while another sheet has a
+        reference column (`6:name`) to it, unless `force`. An unknown sheet raises unless `missing_ok`
+        (returns False); a sub-sheet is removed with `Sheet.remove_column` of its owning column."""
+        if name not in self:
+            if missing_ok:
+                return False
+            names = [raw["name"] for raw in self.data["sheets"]]
+            raise CdbError(f"No sheet named {name!r}{_near(name, names)}")
+        if "@" in name:
+            raise CdbError(f"{name!r} is a sub-sheet; remove the list or properties column that owns it")
+        owned = self._descendants(name)
+        if not force:
+            refs = self._references(owned, exclude=owned)
+            if refs:
+                raise CdbError(f"sheet {name!r} cannot be removed: referenced by {_show(refs)}; pass force=True to remove it anyway")
+        self.data["sheets"][:] = [raw for raw in self.data["sheets"] if raw["name"] not in owned]
+        self._index.clear()
+        self._events.append(("sheet-removed", name))
+        return True
+
     # -- patch documents --------------------------------------------------
 
-    def apply(self, patch: dict[str, Any]) -> None:
+    _SHEET_KEYS = {"create", "drop", "props", "columns", "remove", "modify", "edit", "add", "separators"}
+    _SCHEMA_KEYS = {"create", "drop", "props", "columns", "separators"}
+
+    def apply(self, patch: dict[str, Any], *, conflict: str = "error") -> None:
         """Apply a patch document, as produced by `diff` or written by hand:
 
             {"item": {"add":    [{...line...}],
@@ -878,33 +1628,107 @@ class CastleDB:
                                             {"op": "insert", "path": "strikeChain", "at": 1, "value": {...}},
                                             {"op": "remove", "path": "strikeChain[2]"},
                                             {"op": "merge", "path": "affixes", "key": "affix", "value": [...]}]},
-                      "remove": ["Junk"]}}
+                      "remove": ["Junk"],
+                      "columns": [{"op": "add", "name": "rarity", "type": "3", "default": 1},
+                                  {"op": "rename", "name": "old", "to": "new"}],
+                      "props": {"displayColumn": "name"}},
+             "newSheet": {"create": {"columns": [{"name": "id", "type": "0", "opt": false}]},
+                          "add": [{"id": "A"}]},
+             "oldSheet": {"drop": true}}
 
-        Order: `remove`, `modify`, `edit`, `add`. `add` replaces a line with
-        the same key; `modify` replaces only the listed fields (a value of
+        Order: sheets are created, then each sheet's `columns` and `props` are applied, then its
+        `remove`, `modify`, `edit`, `add` and `separators`, and finally sheets are dropped. `add` replaces
+        a line with the same key; `modify` replaces only the listed fields (a value of
         `{"$remove": true}` deletes the field instead); `edit` runs path
         operations (see `Sheet.edit`) so nested lists are changed in place,
-        not replaced. Sheets, keys and paths that do not exist raise `CdbError`
+        not replaced. Column operations are `add`, `remove`, `rename`, `retype` and `move` (see
+        `Sheet.add_column` and the other `Sheet` methods); `create` takes `columns` and `props`,
+        `drop` is `true` or `{"force": true}`. Sheets, keys and paths that do not exist raise `CdbError`
         naming the culprit. The whole patch is all-or-nothing: on any error
-        the document is left as it was."""
+        the document is left as it was. `conflict="keep"` keeps an existing column or sheet whose
+        definition differs from an added one (and records a note) instead of raising."""
+        if not isinstance(patch, dict):
+            raise CdbError(f"A patch document is an object keyed by sheet name, not {_kind(patch)}")
+        schema = False
         for sheet_name, operations in patch.items():
-            if sheet_name not in self:
-                raise CdbError(f"Patch names unknown sheet {sheet_name!r}")
-            unknown = _set(operations) - {"add", "modify", "edit", "remove"}
+            if not isinstance(operations, dict):
+                raise CdbError(f"Patch for {sheet_name!r} must be an object, not {_kind(operations)}")
+            unknown = _set(operations) - self._SHEET_KEYS
             if unknown:
                 raise CdbError(f"Patch for {sheet_name!r} has unknown operations {sorted(unknown)}")
-        backup = {name: copy.deepcopy(self[name].data) for name in patch}
-        cloned = dict(self._cloned)
+            if "create" in operations:
+                if "@" in sheet_name:
+                    raise CdbError(f"{sheet_name!r}: a sub-sheet is created by the list or properties column that owns it")
+                if not isinstance(operations["create"], dict) or _set(operations["create"]) - {"columns", "props"}:
+                    raise CdbError(f"{sheet_name!r}: create is {{\"columns\": [...], \"props\": {{...}}}}")
+            elif sheet_name not in self:
+                near = _near(sheet_name, [s["name"] for s in self.data["sheets"]])
+                raise CdbError(f"Patch names unknown sheet {sheet_name!r}{near}; a new sheet needs 'create'")
+            if "drop" in operations:
+                drop = operations["drop"]
+                if _set(operations) != {"drop"}:
+                    raise CdbError(f"{sheet_name!r}: drop cannot be combined with other operations")
+                if not (drop is True or (isinstance(drop, dict) and _set(drop) <= {"force"})):
+                    raise CdbError(f"{sheet_name!r}: drop is true or {{\"force\": true}}, not {drop!r}")
+            if "columns" in operations and not isinstance(operations["columns"], list):
+                raise CdbError(f"{sheet_name!r}: columns is a list of column operations, not {_kind(operations['columns'])}")
+            edits = operations.get("edit")
+            schema = schema or bool(_set(operations) & self._SCHEMA_KEYS) or (
+                isinstance(edits, dict) and any(isinstance(op, dict) and op.get("create")
+                                                for steps in edits.values() if isinstance(steps, list) for op in steps))
+        everything = copy.deepcopy(self.data["sheets"]) if schema else None
+        backup = {} if schema else {name: copy.deepcopy(self[name].data) for name in patch}
+        cloned, mark = dict(self._cloned), len(self._events)
+        self._deferred = []
         try:
-            for sheet_name, operations in patch.items():
-                self._apply_sheet(self[sheet_name], operations)
+            for name, operations in patch.items():
+                if "create" in operations:
+                    spec = operations["create"]
+                    self.add_sheet(name, spec.get("columns", ()), props=spec.get("props"), conflict=conflict)
+            for name, operations in patch.items():
+                if "drop" in operations:
+                    continue
+                for number, step in enumerate(operations.get("columns", ())):
+                    try:
+                        self[name]._column_op(step, conflict)
+                    except CdbError as error:
+                        raise CdbError(f"{name}: columns #{number} {step!r}: {error}") from None
+                if "props" in operations:
+                    self[name].edit_props(operations["props"])
+            for name, operations in patch.items():
+                if "drop" in operations:
+                    continue
+                self._apply_sheet(self[name], operations)
+                if "separators" in operations:
+                    self[name].set_separators(operations["separators"])
+            drops = {name: operations["drop"] for name, operations in patch.items() if "drop" in operations}
+            going = _set().union(*(self._descendants(name) for name in drops))
+            for name, drop in drops.items():
+                if drop is not True and drop.get("force"):
+                    continue
+                refs = self._references(self._descendants(name), exclude=going)
+                if refs:
+                    raise CdbError(f"sheet {name!r} cannot be removed: referenced by {_show(refs)}; pass force=True to remove it anyway")
+            for name in drops:
+                self.remove_sheet(name, force=True)
+            deferred, self._deferred = self._deferred, None
+            self._settle(deferred)
+            for name, operations in patch.items():
+                if name in self and _set(operations) & {"create", "props", "separators"}:
+                    self[name]._check_structure()
         except Exception:
+            if everything is not None:
+                self.data["sheets"][:] = everything
+                self._index.clear()
             for name, saved in backup.items():
                 data = self[name].data
                 data.clear()
                 data.update(saved)
             self._cloned = cloned
+            del self._events[mark:]
             raise
+        finally:
+            self._deferred = None
 
     @staticmethod
     def _apply_sheet(sheet: Sheet, operations: dict[str, Any]) -> None:
@@ -929,46 +1753,197 @@ class CastleDB:
             sheet.add(copy.deepcopy(line), replace=True)
 
     def diff(self, modified: "CastleDB") -> dict[str, Any]:
-        """The patch that turns this document into `modified` (sheets with
-        an id column only; structural column changes are not representable
-        and are ignored). Applying it to a copy of `self` reproduces the
-        changed, added and removed lines. Fields that disappeared become
-        `{"$remove": true}`; changes inside nested objects and lists of
-        objects (`strikeChain`, `props`...) become path `edit` operations
-        (set/unset/append/insert/remove) instead of replacing the whole
-        field, so patches from different mods touching different strikes
-        compose."""
-        patch: dict[str, Any] = {}
+        """The patch that turns this document into `modified`. Applying it to a copy of `self`
+        reproduces the changed, added and removed lines and the changed structure.
+
+        Lines are compared in sheets with an id column (and in sheets `modified` adds): added lines are
+        `add`, removed ones `remove`; fields that disappeared become `{"$remove": true}`; changes
+        inside nested objects and lists of objects (`strikeChain`, `props`...) become path `edit` operations
+        (set/unset/append/insert/remove) instead of replacing the whole field, so patches from different
+        mods touching different strikes compose.
+
+        Structure changes become `create`/`drop` (sheets), `columns` (add, remove, rename, retype, move),
+        `props` and `separators`. A column that disappeared while another of the same definition
+        appeared and every line holds the same values under the new name is a `rename`; a changed type
+        is a `retype` that converts losslessly where it can and otherwise discards the old values (the
+        lines' new values then come as `modify`). Sheets are added at the end, in order; the order of
+        existing sheets and of lines is not part of the patch."""
+        work = CastleDB(copy.deepcopy(self.data))
+        work._deferred = []
+        patch: dict[str, dict[str, Any]] = {}
+        order = ("create", "drop", "props", "columns", "remove", "modify", "edit", "add", "separators")
+        b_names = [raw["name"] for raw in modified.data["sheets"]]
+        new_tops = [name for name in b_names if "@" not in name and name not in self]
+        for name in new_tops:
+            spec: dict[str, Any] = {"columns": [modified._spec_of(name, column) for column in modified[name].columns]}
+            delta = self._props_delta(self._base_props(None), modified[name].data.get("props", {}))
+            if delta:
+                spec["props"] = delta
+            patch.setdefault(name, {})["create"] = spec
+            work.add_sheet(name, spec["columns"], props=spec.get("props"))
+        by_depth = sorted((name for name in b_names if name in work), key=lambda name: name.count("@"))
+        for name in by_depth:
+            steps = work._diff_columns(name, modified)
+            if steps:
+                patch.setdefault(name, {})["columns"] = steps
+        for name in by_depth:
+            delta = self._props_delta(work[name].data.get("props", {}), modified[name].data.get("props", {}))
+            if delta:
+                patch.setdefault(name, {})["props"] = delta
+                work[name].edit_props(delta)
         for new_sheet in modified:
-            if new_sheet.name not in self or new_sheet.key is None:
+            if new_sheet.name not in work:
                 continue
-            old_sheet = self[new_sheet.name]
+            old_sheet = work[new_sheet.name]
             key = new_sheet.key
-            old = {line.get(key): line for line in old_sheet.lines}
-            new = {line.get(key): line for line in new_sheet.lines}
             operations: dict[str, Any] = {}
-            added = [line for k, line in new.items() if k not in old]
-            removed = [k for k in old if k not in new]
-            changed: dict[Any, Any] = {}
-            edits: dict[Any, Any] = {}
-            for k, line in new.items():
-                if k in old and line != old[k]:
-                    fields, steps = _diff_line(old[k], line)
-                    if fields:
-                        changed[k] = fields
-                    if steps:
-                        edits[k] = steps
-            if added:
-                operations["add"] = copy.deepcopy(added)
-            if changed:
-                operations["modify"] = changed
-            if edits:
-                operations["edit"] = edits
-            if removed:
-                operations["remove"] = removed
+            if key is None:
+                if new_sheet.name in new_tops and new_sheet.lines:
+                    operations["add"] = copy.deepcopy(new_sheet.lines)
+            else:
+                old = {line.get(key): line for line in old_sheet.lines}
+                new = {line.get(key): line for line in new_sheet.lines}
+                added = [line for k, line in new.items() if k not in old]
+                removed = [k for k in old if k not in new]
+                changed: dict[Any, Any] = {}
+                edits: dict[Any, Any] = {}
+                for k, line in new.items():
+                    if k in old and line != old[k]:
+                        fields, steps = _diff_line(old[k], line)
+                        if fields:
+                            changed[k] = fields
+                        if steps:
+                            edits[k] = steps
+                if added:
+                    operations["add"] = copy.deepcopy(added)
+                if changed:
+                    operations["modify"] = changed
+                if edits:
+                    operations["edit"] = edits
+                if removed:
+                    operations["remove"] = removed
             if operations:
-                patch[new_sheet.name] = operations
-        return patch
+                patch.setdefault(new_sheet.name, {}).update(operations)
+                self._apply_sheet(old_sheet, operations)
+        for new_sheet in modified:
+            if new_sheet.name in work and work[new_sheet.name].data.get("separators") != new_sheet.data.get("separators"):
+                patch.setdefault(new_sheet.name, {})["separators"] = list(new_sheet.data.get("separators") or [])
+        for name in (name for name in (raw["name"] for raw in self.data["sheets"]) if "@" not in name and name not in modified):
+            owned = self._descendants(name)
+            force = bool(modified._references(owned, exclude=owned))
+            patch[name] = {"drop": {"force": True} if force else True}
+        return {name: {key: sections[key] for key in order if key in sections} for name, sections in patch.items()}
+
+    def _spec_of(self, sheet_name: str, column: dict[str, Any]) -> dict[str, Any]:
+        """The column definition of a patch document for `column`, with its sub-sheet when it owns one."""
+        spec: dict[str, Any] = {"name": column["name"], "type": column["typeStr"], "opt": bool(column.get("opt"))}
+        for attr in ("display", "kind"):
+            if attr in column:
+                spec[attr] = copy.deepcopy(column[attr])
+        code = _code(column["typeStr"])
+        sub_name = f"{sheet_name}@{column['name']}"
+        if code in _SUB_CODES and sub_name in self:
+            sub = self[sub_name]
+            definition: dict[str, Any] = {"columns": [self._spec_of(sub_name, c) for c in sub.columns]}
+            delta = self._props_delta(self._base_props(code), sub.data.get("props", {}))
+            if delta:
+                definition["props"] = delta
+            if definition["columns"] or delta:
+                spec["sub"] = definition
+        return spec
+
+    def _paired_rows(self, name: str, modified: "CastleDB") -> list[tuple[dict[str, Any], dict[str, Any]]] | None:
+        """Lines of sheet `name` here and in `modified` that are the same line (by key, else by position),
+        or None when they cannot be matched."""
+        mine, theirs = self._rows(name), modified._rows(name)
+        key = self[name].key if "@" not in name else None
+        if key is not None:
+            by_key = {row.get(key): row for row in theirs}
+            pairs = [(row, by_key[row.get(key)]) for row in mine if row.get(key) in by_key]
+            if len(pairs) == len(mine) == len(theirs):
+                return pairs
+        return list(zip(mine, theirs)) if len(mine) == len(theirs) else None
+
+    def _diff_columns(self, name: str, modified: "CastleDB") -> list[dict[str, Any]]:
+        """Column operations turning this document's sheet `name` into `modified`'s, applied here as they
+        are produced."""
+        sheet, target = self[name], modified[name]
+        mine = {column["name"]: column for column in sheet.columns}
+        theirs = {column["name"]: column for column in target.columns}
+        steps: list[dict[str, Any]] = []
+        removed = [n for n in mine if n not in theirs]
+        added = [n for n in theirs if n not in mine]
+        retyped = []
+        for n in [n for n in mine if n in theirs]:
+            if _column_signature(mine[n]) == _column_signature(theirs[n]):
+                continue
+            if mine[n]["typeStr"] != theirs[n]["typeStr"] and (_code(mine[n]["typeStr"]) in _SUB_CODES
+                                                              or _code(theirs[n]["typeStr"]) in _SUB_CODES):
+                removed.append(n)
+                added.append(n)
+            else:
+                retyped.append(n)
+        renamed: list[tuple[str, str]] = []
+        if removed and added:
+            pairs = self._paired_rows(name, modified)
+            for old in [n for n in removed if n not in theirs]:
+                for new in [n for n in added if n not in mine and n not in (b for _, b in renamed)]:
+                    if (_column_signature(mine[old]) != _column_signature(theirs[new])
+                            or _code(mine[old]["typeStr"]) in _SUB_CODES or pairs is None):
+                        continue
+                    if all(a.get(old, _MISSING) == b.get(new, _MISSING) for a, b in pairs) \
+                            and (not pairs or any(old in a for a, _ in pairs)):
+                        renamed.append((old, new))
+                        break
+        gone = {old for old, _ in renamed}
+        for n in removed:
+            if n in gone:
+                continue
+            step: dict[str, Any] = {"op": "remove", "name": n}
+            try:
+                sheet.remove_column(n)
+            except CdbError:
+                sheet.remove_column(n, force=True)
+                step["force"] = True
+            steps.append(step)
+        for old, new in renamed:
+            sheet.rename_column(old, new)
+            steps.append({"op": "rename", "name": old, "to": new})
+        for n in retyped:
+            before, after = mine[n], theirs[n]
+            step = {"op": "retype", "name": n}
+            if before["typeStr"] != after["typeStr"]:
+                step["type"] = after["typeStr"]
+            if bool(before.get("opt")) != bool(after.get("opt")):
+                step["opt"] = bool(after.get("opt"))
+            for attr in ("display", "kind"):
+                if before.get(attr, _MISSING) != after.get(attr, _MISSING):
+                    step[attr] = after[attr] if attr in after else {REMOVE_KEY: True}
+            arguments = {key: value for key, value in step.items() if key not in ("op", "name")}
+            try:
+                sheet.retype_column(n, **arguments)
+            except CdbError:
+                step["convert"] = "drop"
+                sheet.retype_column(n, **{**arguments, "convert": "drop"})
+            steps.append(step)
+        wanted = list(theirs)
+        renamed_to = {new for _, new in renamed}
+        for n in [n for n in wanted if n in added and n not in renamed_to]:
+            position = wanted.index(n)
+            spec = modified._spec_of(name, theirs[n])
+            if position < len(sheet.columns):
+                spec["at"] = position
+            step = {"op": "add", **spec}
+            sheet._column_op(step, "error")
+            steps.append(step)
+        current = [column["name"] for column in sheet.columns]
+        for position, n in enumerate(wanted):
+            if current[position] != n:
+                sheet.move_column(n, position)
+                current.remove(n)
+                current.insert(position, n)
+                steps.append({"op": "move", "name": n, "at": position})
+        return steps
 
     # -- custom types -------------------------------------------------------
 
@@ -1331,35 +2306,56 @@ def apply_patches(path: str, data: bytes) -> bytes:
     touched: dict[tuple[str, Any], str] = {}
     removed_by: dict[tuple[str, Any], str] = {}
     written: dict[tuple[str, Any], list[tuple[str, set[tuple]]]] = {}   # line -> [(mod, paths it wrote)]
+    removed_columns: dict[tuple[str, str], str] = {}                     # (sheet, column) -> mod that removed it
     warned: set[tuple] = _set()
     for _, _, patch, registration in tuple(entries):
         owner = getattr(getattr(registration, "owner", None), "id", "<unowned>")
         snapshot, cloned = db.dumps(), dict(db._cloned)
+        db._events = []
         try:
             patch(db)
-        except Exception:
+        except Exception as error:
             # Roll the half-applied patch back: a failed mod must not leave
             # the game's data in a state nobody intended.
             db.data = json.loads(snapshot)
             db._index.clear()
             db._cloned = cloned
-            _log.exception("CastleDB patch from mod %s failed on %s; skipped", owner, path)
+            db._events = []
+            _log.exception("CastleDB patch from mod %s failed on %s; skipped%s", owner, path, _removal_hint(removed_columns, error))
             continue
+        events, db._events = db._events, []
+        schema_columns: dict[str, set[str]] = {}
+        for event in events:
+            if event[0] == "note":
+                _log.warning("CastleDB %s: mod %s: %s", path, owner, event[1])
+            elif event[0] in ("filled", "removed", "renamed"):
+                schema_columns.setdefault(event[1].split("@")[0], _set()).update(event[2:])
+                if event[0] == "removed":
+                    removed_columns[(event[1], event[2])] = owner
         if prints is None:
             continue
         try:
             after = _fingerprints(db)
             changed, removed = _changed_lines(prints, after)
             prints = after
+            for event in events:
+                if event[0] == "removed":
+                    _warn_removed_column(path, event[1], event[2], owner, written)
             for ident in sorted(changed, key=repr):
+                # A column added with a default, renamed or removed changes every line's value; that is the
+                # schema change itself, not a competing write to the line.
+                columns = schema_columns.get(ident[0], _set())
+                paths = {p for p in changed[ident] if not (p and p[-1] in columns)}
+                if not paths:
+                    continue
                 for earlier, earlier_paths in written.get(ident, ()):
-                    where = _overlap(earlier_paths, changed[ident]) if earlier != owner else None
+                    where = _overlap(earlier_paths, paths) if earlier != owner else None
                     if where is not None and (ident, earlier, owner) not in warned:
                         warned.add((ident, earlier, owner))
                         _log.warning("CastleDB %s: mods %s and %s both change %s line %r%s; the later patch (%s) "
                                      "applies on top of the earlier one", path, earlier, owner, ident[0], ident[1],
                                      f" at {_format_path(where)}" if where else "", owner)
-                written.setdefault(ident, []).append((owner, changed[ident]))
+                written.setdefault(ident, []).append((owner, paths))
                 touched[ident] = owner
             for ident in removed:
                 removed_by[ident] = owner
@@ -1369,13 +2365,37 @@ def apply_patches(path: str, data: bytes) -> bytes:
             _log.exception("CastleDB overlap check failed on %s", path)
             prints = None
     if baseline is not None:
-        _report_problems(path, db, baseline, touched, removed_by)
+        _report_problems(path, db, baseline, touched, removed_by, removed_columns)
     result = db.dumps().encode("utf-8")
     _cache[path] = (*signature, result)
     return result
 
 
-def _report_problems(path: str, db: CastleDB, baseline: set[Problem], touched: dict, removed_by: dict) -> None:
+def _removal_hint(removed_columns: dict[tuple[str, str], str], error: Exception) -> str:
+    """` (column 'x' of sheet 'y' was removed by mod z)` for each removed column the error message names."""
+    text = str(error)
+    found = [f"column {column!r} of sheet {sheet!r} was removed by mod {owner}" for (sheet, column), owner in removed_columns.items()
+             if repr(column) in text and sheet.split("@")[0] in text]
+    return f" ({'; '.join(found)})" if found else ""
+
+
+def _warn_removed_column(path: str, sheet: str, column: str, owner: str, written: dict) -> None:
+    """Warn once per earlier mod whose writes to lines of `sheet` this removal of `column` throws away."""
+    top = sheet.split("@")[0]
+    writers: dict[str, int] = {}
+    for ident, entries in written.items():
+        if ident[0] != top:
+            continue
+        for earlier, paths in entries:
+            if earlier != owner and any(p and p[-1] == column for p in paths):
+                writers[earlier] = writers.get(earlier, 0) + 1
+    for earlier, count in writers.items():
+        _log.warning("CastleDB %s: mod %s removes column %r of sheet %r, which mod %s wrote on %d line(s); those values are lost",
+                     path, owner, column, sheet, earlier, count)
+
+
+def _report_problems(path: str, db: CastleDB, baseline: set[Problem], touched: dict, removed_by: dict,
+                     removed_columns: dict[tuple[str, str], str] | None = None) -> None:
     """Log (as warnings) the problems the patches introduced. Problems already
     in the unpatched data are the game's own and not reported."""
     try:
@@ -1384,6 +2404,11 @@ def _report_problems(path: str, db: CastleDB, baseline: set[Problem], touched: d
             note = ""
             if problem.target is not None and problem.target in removed_by:
                 note = f" ({problem.target[0]} {problem.target[1]!r} was removed by mod {removed_by[problem.target]})"
+            if problem.kind == "unknown-column" and removed_columns:
+                column = re.sub(r"\[\d+\]", "", problem.path).rsplit(".", 1)[-1]
+                for (sheet, name), remover in removed_columns.items():
+                    if name == column and sheet.split("@")[0] == problem.sheet:
+                        note += f" (column {name!r} of sheet {sheet!r} was removed by mod {remover})"
             _log.warning("CastleDB %s: %s", path, replace(problem, mod=owner, message=problem.message + note))
     except Exception:
         _log.exception("CastleDB validation failed on %s", path)
@@ -1457,12 +2482,16 @@ def clone(sheet: str, source_key: Any, new_key: Any, changes: dict[str, Any] | N
     return register(lambda db: db[sheet].clone(source_key, new_key, changes, **fields), target=target)
 
 
-def set(sheet: str, key_value: Any, path: str, value: Any, *, target: str = DEFAULT_TARGET, priority: int = 0):
+def set(sheet: str, key_value: Any, path: str, value: Any, *, create: bool = False, type: Any = None,
+        target: str = DEFAULT_TARGET, priority: int = 0):
     """Patch: set one value inside a line by path (see `Sheet.set`), e.g.
     `cdb.set("weapon", "RapierBase", "strikeChain[2].power[0]", 40)`. The rest
-    of the line, including the other strikes, is left alone."""
+    of the line, including the other strikes, is left alone. A column the sheet
+    lacks is an error pointing at `add_column`; `create=True` (and optionally
+    `type=`) adds it."""
     value = copy.deepcopy(value)
-    return register(lambda db: db[sheet].set(key_value, path, copy.deepcopy(value)), target=target, priority=priority)
+    return register(lambda db: db[sheet].set(key_value, path, copy.deepcopy(value), create=create, type=type),
+                    target=target, priority=priority)
 
 
 def unset(sheet: str, key_value: Any, path: str, *, missing_ok: bool = False, target: str = DEFAULT_TARGET,
@@ -1510,9 +2539,58 @@ def remove(sheet: str, key_value: Any, *, target: str = DEFAULT_TARGET, priority
     return register(lambda db: db[sheet].remove(key_value), target=target, priority=priority)
 
 
+def add_column(sheet: str, name: str, type: Any, *, opt: bool = True, default: Any = _MISSING, at: int | None = None,
+               sub: dict[str, Any] | None = None, target: str = DEFAULT_TARGET, priority: int = 0, **attributes: Any):
+    """Patch: add a column to `sheet` (see `Sheet.add_column`): `cdb.add_column("weapon", "rarity", "3", default=1)`.
+    The same definition added by two mods is added once; a different definition of an existing column is
+    logged as a warning and the earlier one stays."""
+    def fresh() -> Any:
+        return default if default is _MISSING else copy.deepcopy(default)
+
+    sub = copy.deepcopy(sub)
+    return register(lambda db: db[sheet].add_column(name, type, opt=opt, default=fresh(), at=at,
+                                                    sub=copy.deepcopy(sub), conflict="keep", **attributes),
+                    target=target, priority=priority)
+
+
+def remove_column(sheet: str, name: str, *, force: bool = False, missing_ok: bool = False,
+                  target: str = DEFAULT_TARGET, priority: int = 0):
+    """Patch: remove a column and its values (see `Sheet.remove_column`)."""
+    return register(lambda db: db[sheet].remove_column(name, force=force, missing_ok=missing_ok), target=target, priority=priority)
+
+
+def rename_column(sheet: str, name: str, new_name: str, *, target: str = DEFAULT_TARGET, priority: int = 0):
+    """Patch: rename a column and its values (see `Sheet.rename_column`)."""
+    return register(lambda db: db[sheet].rename_column(name, new_name), target=target, priority=priority)
+
+
+def retype_column(sheet: str, name: str, type: Any = None, *, convert: Any = None, opt: bool | None = None,
+                  target: str = DEFAULT_TARGET, priority: int = 0, **attributes: Any):
+    """Patch: change a column's type with a conversion rule (see `Sheet.retype_column`)."""
+    convert = copy.deepcopy(convert) if isinstance(convert, dict) else convert
+    return register(lambda db: db[sheet].retype_column(name, type, convert=convert, opt=opt, **attributes),
+                    target=target, priority=priority)
+
+
+def add_sheet(name: str, columns: Any = (), *, props: dict[str, Any] | None = None, lines: Any = (),
+              target: str = DEFAULT_TARGET, priority: int = 0):
+    """Patch: add a sheet (see `CastleDB.add_sheet`). A sheet that exists with another definition is logged
+    as a warning and the earlier one stays."""
+    columns, props, lines = copy.deepcopy(columns), copy.deepcopy(props), copy.deepcopy(lines)
+    return register(lambda db: db.add_sheet(name, copy.deepcopy(columns), props=copy.deepcopy(props),
+                                            lines=copy.deepcopy(lines), conflict="keep"), target=target, priority=priority)
+
+
+def remove_sheet(name: str, *, force: bool = False, missing_ok: bool = False, target: str = DEFAULT_TARGET,
+                 priority: int = 0):
+    """Patch: remove a sheet (see `CastleDB.remove_sheet`)."""
+    return register(lambda db: db.remove_sheet(name, force=force, missing_ok=missing_ok), target=target, priority=priority)
+
+
 def apply_file(path: str | Path, *, target: str = DEFAULT_TARGET, priority: int = 0):
     """Patch: apply a JSON patch document (see `CastleDB.apply`) read from
     disk when the game loads the data, so editing the file and reloading
     the mod picks up changes."""
     document = Path(path)
-    return register(lambda db: db.apply(json.loads(document.read_text(encoding="utf-8"))), target=target, priority=priority)
+    return register(lambda db: db.apply(json.loads(document.read_text(encoding="utf-8")), conflict="keep"),
+                    target=target, priority=priority)
