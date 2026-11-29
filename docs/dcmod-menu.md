@@ -51,7 +51,7 @@ always show the current state. Rows:
 | `page.separator(title="")` | a heading, or just a gap |
 
 There is no text or number input: the game's options have no such widget
-(see "How the game builds options" below), and dcmod does not fake one.
+and dcmod does not fake one.
 Callbacks that
 raise are logged and never reach the game's UI code; a page function that
 raises shows "This page failed to build". Labels, descriptions and titles are
@@ -97,7 +97,7 @@ the same rows to the calling mod's page and return a `Registration`.
 
 `page.radio(label, options, get, set, description=None)` shows every option as
 its own row with a filled or empty radio button, the current one filled: the game's
-`addRadioWidget` rows, as on its Video page. `options` is a list of values, a list of
+radio rows, as on its Video page. `options` is a list of values, a list of
 `(value, label)` pairs or a dict, exactly as for `choice` (labels may be `lang.key`s);
 `set` receives the value, never an index, and only when the player picks a row other than
 the current one. `label` becomes a heading above the rows (leave it empty for none) and
@@ -109,9 +109,8 @@ not among the options marks no row.
 player benefits from seeing them all, or whose labels are long, such as a difficulty or a
 mode. Use `choice` (left/right arrows) for longer lists or on a crowded page: it
 always costs one row, while `radio` costs one per option plus the heading. Each radio
-pick makes the game call `Options.apply()` (it re-applies volume, display mode and
-language from its settings; no visible effect when nothing else changed), which
-`choice` does not.
+pick makes the game re-apply its volume, display mode and language settings
+(no visible effect when nothing else changed); `choice` does not.
 
 Module-level `menu.radio(...)` adds the same rows to the calling mod's page.
 
@@ -152,7 +151,7 @@ restores it). Leaving the screen or unloading the mod mid-capture cancels too.
 
 Keys are `hxd.Key` codes (letters are the upper-case ASCII code: `K` is 75; `F1`..`F12` are
 112..123; arrows 37..40; Space 32; the numpad 96..111; mouse buttons 0..4). Gamepad
-buttons are the game's ids (`OptionsBase.PAD_KEYS`: 0, 1, 2, 3, 6, 7, 8, 9, 4, 5, 11, 10; the
+buttons are the game's ids (0, 1, 2, 3, 6, 7, 8, 9, 4, 5, 11, 10; the
 row shows them as `Button N`, because the game gives them no text name). Call `is_pressed`
 and `is_down` from `events.frame` or `events.hero_update`: they read `hxd.Key` and the
 controller (`padIsPressed`/`padIsDown`) at the time they are called.
@@ -167,23 +166,13 @@ game's bindings or survive an uninstalled mod. A malformed value reads as the de
 `BindingProfiles` (so the player's own rebinds count; the game's 38 actions in
 `keys.GAME_ACTIONS`, shown as "Jump", "Map down", ...) and with every other mod's action. It
 is only a warning: the row still binds it, and both actions will fire. The default
-keyboard layout uses most letters (read from a live game: `K` is "Map down" and "Cam
+keyboard layout uses most letters (`K` is "Map down" and "Cam
 down", `F` "Heal", Esc "Menu" and "Cancel", Space "Jump" and "Validate"), so pick
 keys on F-keys or the numpad when in doubt. Gating on the pause menu
 (`Game.ME.paused`) or on text input is up to the mod; `is_pressed` is only silenced while the
 options screen is capturing a key.
 
-**Why this is not the game's own row.** `addKeyboardWidget`/`addGamepadWidget` take an
-action *index* into `BindingProfiles` (arrays of exactly the game's 38 actions) and `Options.setKeyMapping`
-maps it to a field name with a fixed `switch`, so there is no way to introduce a new
-action there without patching the game, and writing a mod's key into the game's
-`options.keyboard` would put it in the game's options file. dcmod therefore builds the
-row from the game's `addSimpleWidget` (same look and navigation as every other row of the
-page; the subtitle line carries the binding) and captures the key itself, following the
-game's own rules: it polls the same key list, Escape cancels, Backspace/Delete unbind,
-and the options screen is held still with the same `285212672` cooldown flag the game
-uses. The flag is released one frame after the capture ends, so the Escape or the
-chosen key cannot also reach the options screen whichever of the two runs first within a frame.
+Implementation notes for contributors: [dcmod menu internals](./contributing/dcmod-menu-internals.md).
 
 Limits: one binding per keyboard and gamepad per action (the game's rows have three
 keyboard slots); no modifier combinations; mouse buttons 0-4 can be chosen as "keys" because
@@ -193,8 +182,8 @@ events (poll `is_down`).
 
 ### `menu.button` and `menu.toggle`
 
-The older one-row calls still work. Their rows now go on a page named after the
-calling mod (its `MOD_INFO["name"]`, else its id) instead of the main options
+The one-row calls put their rows on a page named after the
+calling mod (its `MOD_INFO["name"]`, else its id) not on the main options
 page. Each returns a `Registration` that removes the row.
 
 ### Settings pages
@@ -239,7 +228,7 @@ out.
 dcmod's own page ("dcmod") is made this way. It lists its boolean settings
 (`ingame_logs`, `custom_build_text`, `remove_news`, `hide_controller_warning`,
 `skip_logos`, `block_score_submission`, `game_debug_commands`) and the colour of mods' debug messages
-(`log_color`), and deliberately **omits `predictable_stamp`** (on the wrong game
+(`log_color`), and omits `predictable_stamp`** (on the wrong game
 build the game rejects its own `res.pak` and cannot start). Some settings are
 read at startup, so a change may only apply after a restart.
 
@@ -247,96 +236,7 @@ read at startup, so a change may only apply after a restart.
 
 `menu.pause_button(label, on_click)` adds a button to the pause menu of the
 normal hero and of Richter, just above "Retry". Mouse, keyboard and gamepad all
-work (the button is one of the menu's own `{t, inter, cb}` records, so the
-game's navigation code treats it like any other). `on_click()` runs with the pause
+work (it is a regular menu entry). `on_click()` runs with the pause
 menu still open; close it yourself if the action needs the game running. The
 returned `Registration` removes the button from menus built afterwards; mod
 unload does so too. Pause menus that are already open keep their buttons.
-
-## How it works (for the curious)
-
-* The options menu has a `ui.OptionsSection` enum with a parameterised
-  `S_Mods(...)` case that the game uses for its Steam-workshop picker. Every
-  page (and the list) is a fresh `S_Mods` value that dcmod recognises by
-  identity; `Options.buildCurSection` is hooked to build those instead of
-  `showMods`, `Options.isOnAModSection` reports `false` for them (otherwise
-  closing would apply the workshop picker's state), and `OptionsBase.onQuit`
-  returns from a page to the list.
-* The pause buttons are built by converting a dynamic object to the record
-  type of `pause.options` and inserting it with its `botMenu` text, then asking
-  the pause menu to re-layout.
-
-## How the game builds options
-
-Researched from the Steam build's bytecode (`ui.OptionsBase`, `ui.Options`).
-`ui.Options` is a subclass of `ui.OptionsBase`; each section (`showVideo`,
-`showAccessibility`, ...) fills `scrollerFlow` with these builders, all methods
-of `OptionsBase` (every `flow` argument is `scrollerFlow`; `ref<T>` parameters
-are Haxe optionals that hlmod now boxes from plain values):
-
-| builder | signature | callback |
-|---|---|---|
-| `addSimpleWidget` | `(title, subtitle, onValidate, textOffset, flow)` | `() -> Void` on Enter/click |
-| `addToggleWidget` | `(title, subtitle, onVal, current, flow)` | `() -> Bool`: flips the state itself and returns the new one |
-| `addRadioWidget` | `(title, subtitle, onVal, current: Bool, flow)` | `() -> Void`; the game then applies the options and rebuilds the section |
-| `addListWidget` | `(title, subtitle, onUpdate, curEntry, entryCount, texts: Array<String>, offsetX, flow)` | `(Int) -> Void` with the new index; left/right arrows, wraps around |
-| `addSliderWidget` | `(title, onUpdate, default, step, flow, showPercent, showRawValue, min, max, buttonSprite, paddingLeft)` | `(Float) -> Void` after clamping to `min..max` and snapping to `step`; also followed by the game's `applyVolumes()`, harmless |
-| `addHSVColorWidget` | `(title, subtitle, onVal, enabled, onUpdate, default: Int, flow)` | `onVal: () -> Bool` (the checkbox), `onUpdate: (Int) -> Void` with `0xRRGGBB` |
-| `createHSVWidgetSliders` | `(default, onUpdate, titleText, flow)` | called by the colour row; three `addSliderWidget`s with `buttonSprite="sliderLine"`, `paddingLeft` 40px |
-| `addKeyboardWidget` / `addGamepadWidget` | `(flow, mask, title, action)` / `(flow, title, action)` | rebinding rows tied to the game's `BindingProfiles` by `action` index (0-37); not generic, see below |
-| `addSeparator` | `(title, flow)` | none |
-
-Notes: `onUpdate` of a slider is called unconditionally (it must not be null).
-The game's own sliders use `0..1` with `step=0.1` and `showPercent` (HUD and
-effect opacity) or `0.5..3.0` (camera speed). Selectors for fonts, control icon
-type and title screen are `addListWidget`; language is not a list but a set of
-`addRadioLangWidget` rows. Toggling an `addHSVColorWidget` checkbox calls
-`Main.ME.options.apply()` and rebuilds the section.
-
-### Radio rows and rebinding rows, as the game does them
-
-* **`addRadioWidget`** is one row: a `radioButtonOn`/`radioButtonOff` bitmap and the
-  text. The game groups them by building one per option (its Video page: "Full
-  screen" / "Windowed"). Choosing a row (Enter, click) runs `onVal()`, then
-  `Main.ME.options.apply()` and `onResize()`, which rebuilds the whole section, so
-  every row is redrawn from the new state. `addRadioLangWidget(flow, label, val,
-  disabled, charset)` is the same row hard-wired to the language: its callback
-  assigns `val` to `Main.ME.options.lang`, applies the options and re-initialises
-  the control labels, and the label's font charset is the language's. It cannot
-  carry any other value, so `radio` is built from `addRadioWidget` only.
-* **Key and pad rebinding.** `addKeyboardWidget(flow, mask, title, action)` shows three
-  slots (`BindingProfiles.primary/secondary/third[action]`, left/right moves between
-  them) and `addGamepadWidget(flow, title, action)` one (`padA[action]`). `action`
-  is an `Int` index into the game's 38 fixed actions (`0` JUMP, `1` DODGE,
-  `2` MAIN_WEAPON ... `37` JUMP_DOWN; the list is in `dcmod.keys.GAME_ACTIONS`). A
-  rebind runs `Options.setKeyMapping(action, slot, key)` / `setPadMapping(action,
-  button)`, then `Options.apply()`, which copies the options into the controller's
-  `BindingProfiles`. `setKeyMapping` turns the index into a field of the
-  `Options.keyboard` object with a fixed `switch` (`"JUMP"` -> `jump`, ...; an
-  unknown index is a null dereference) and, for the actions in
-  `keyboardRestrainedMultibindActions`, swaps the key out of whichever action had it.
-  The capture itself polls `hxd.Key.isPressed` over `ui.OptionsBase.KEYS` (letters,
-  digits, numpad, F1-F12, arrows, modifiers, mouse buttons 0-4); Escape cancels,
-  Backspace and Delete unbind, and gamepad buttons are polled over `OptionsBase.get_padKeys()`
-  (`PAD_KEYS`: 0 1 2 3 6 7 8 9 4 5 11 10). While it waits the options screen holds a
-  cooldown flag (`285212672`) that makes `OptionsBase.update` do nothing. The bindings are
-  stored in the game's own options file, as `options.keyboard` / pad mapping fields.
-  A mod cannot get a new action through these rows (see "Keybind rows").
-
-**No widget takes free text.** The only text entry in the game's UI is
-`ui.TextInput` (allocated only by the custom-game screen, `ui.CustomGame`), on
-top of Heaps' `h2d.TextInput`; no options builder uses either, so dcmod offers no
-text or number input (use `choice` or `slider`, or a debug-console command for
-free-form values).
-
-### How DCCM does it
-
-DCCM's `MenuModule` registers an `IModMenu` (`GetName`, `GetSubText`,
-`BuildMenu(Options options)`) as an `OptionsSection` and calls it with the raw
-`ui.Options`, so mods call `options.addToggleWidget` / `addSliderWidget` etc.
-themselves (core's own page only uses `addSimpleWidget` and `addSeparator`).
-`ModCore.Storage.Config<T>` is just a JSON-serialised POCO saved on exit with
-no UI. The few community DCCM mods found (e.g. LocalWorkshop, whose menu is a
-list of buttons with a settings.json) use only simple/button rows: no
-community mod using `addSliderWidget`, keybinding or text input turned up in a handful
-of searches.
