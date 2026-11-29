@@ -164,7 +164,7 @@ class AtlasTests(unittest.TestCase):
         for bad in (atlas.Tile("x", 0, 70000, 0, 1, 1, 0, 0, 1, 1), atlas.Tile("", 0, 0, 0, 1, 1, 0, 0, 1, 1)):
             with self.assertRaises(atlas.AtlasError):
                 atlas.Atlas([atlas.Sheet("s.png", [bad])]).dumps()
-        for broken in (b"NOPE", data[:-5], data + b"\x01"):
+        for broken in (b"\xff\xfe\x00", data[:-5], data + b"\x01"):
             with self.assertRaises(atlas.AtlasError):
                 atlas.Atlas.loads(broken)
 
@@ -221,6 +221,81 @@ class AtlasTests(unittest.TestCase):
         sheet = png.Image(2, 1, bytes([1, 1, 1, 255, 2, 2, 2, 255]))
         self.assertEqual(atlas.frame(tile, sheet).data, bytes([0, 0, 0, 0, 1, 1, 1, 255]))
         self.assertEqual(len(atlas.Atlas([atlas.Sheet("s", [tile])]).validate()), 1)
+
+
+    TEXT = (b"\npage.png\nsize: 32,16\nformat: RGBA8888\nfilter: Nearest,Nearest\nrepeat: none\n"
+            b"walk\n  rotate: false\n  xy: 1, 2\n  size: 4, 3\n  orig: 8, 10\n  offset: 2, 5\n  index: 0\n"
+            b"walk\n  rotate: false\n  xy: 6, 2\n  size: 4, 3\n  orig: 8, 10\n  offset: 2, 5\n  index: 1\n"
+            b"gem\n  rotate: false\n  xy: 0, 0\n  size: 1, 1\n  orig: 1, 1\n  offset: 0, 0\n  index: -1\n")
+
+    def test_text_atlas_parses_like_heaps_and_round_trips_byte_for_byte(self):
+        index = atlas.Atlas.loads(self.TEXT)
+        self.assertEqual(index.format, "text")
+        sheet = index.sheets[0]
+        self.assertEqual((sheet.name, sheet.declared_size()), ("page.png", (32, 16)))
+        walk, _, gem = sheet.tiles
+        # offset y is measured from the bottom: dy = orig_h - (h + offset_y)
+        self.assertEqual((walk.index, walk.x, walk.w, walk.dx, walk.dy, walk.frame_h), (0, 1, 4, 2, 2, 10))
+        self.assertEqual((gem.index, gem.indexed), (0, False))
+        self.assertEqual(index.dumps(), self.TEXT)
+        self.assertEqual(atlas.Atlas.from_dict(index.to_dict()), index)
+        self.assertEqual(atlas.Atlas.from_dict(index.to_dict()).dumps(), self.TEXT)
+
+    def test_text_atlas_layout_variants_are_kept_and_leniency_is_normalised(self):
+        crlf = b"p.png\r\nsize: 2,2\r\na\r\n\txy: 0, 0\r\n\tsize: 1, 1\r\n\torig: 1, 1\r\n\toffset: 0, 0\r\n\tindex: 3\r\n\r\n\r\n"
+        index = atlas.Atlas.loads(crlf)
+        self.assertEqual((index.newline, index.indent, index.sheets[0].blank_before), ("\r\n", "\t", 0))
+        self.assertEqual(index.sheets[0].tiles[0].index, 3)
+        # no rotate line, a stray unknown property, "index: -5" (Heaps clamps to 0): rewritten canonically
+        lenient = (b"p.png\nsize: 2,2\nfoo\n xy:0, 0\n size: 1, 1\n")
+        again = atlas.Atlas.loads(lenient.replace(b"xy:0", b"xy: 0") + b" orig: 1, 1\n offset: 0, 0\n index: -5\n bar: baz\n")
+        tile = again.sheets[0].tiles[0]
+        self.assertEqual((tile.index, tile.indexed, tile.extra), (0, False, (("bar", "baz"),)))
+        self.assertEqual(again.dumps().decode(), "p.png\nsize: 2,2\nfoo\n rotate: false\n xy: 0, 0\n size: 1, 1\n"
+                                                  " orig: 1, 1\n offset: 0, 0\n index: -1\n bar: baz\n")
+
+    def test_text_atlas_errors_and_conversion(self):
+        for broken in (b"", b"\n\n", b"p.png\nsize:2,2\n"):
+            with self.assertRaises(atlas.AtlasError):
+                atlas.Atlas.loads(broken)
+        with self.assertRaises(atlas.AtlasError):
+            atlas.Atlas.loads(b"p.png\nsize: 2,2\na\n bounds: 0,0,1,1\n")
+        index = atlas.Atlas.loads(self.TEXT)
+        binary = atlas.Atlas.loads(index.dumps("binary"))
+        self.assertEqual(binary.format, "binary")
+        self.assertEqual([t.fields() for _, t in binary.tiles()], [t.fields() for _, t in index.tiles()])
+        with self.assertRaises(atlas.AtlasError):
+            binary.dumps("text")  # sheet size unknown
+        back = atlas.Atlas.loads(binary.dumps("text", sheet_sizes={"page.png": (32, 16)}))
+        self.assertEqual(back.sheets[0].declared_size(), (32, 16))
+        self.assertEqual([t.fields() for _, t in back.tiles()], [t.fields() for _, t in index.tiles()])
+
+    def test_text_atlas_unpack_pack_and_scaled_or_rotated_sheets(self):
+        rng = random.Random(11)
+        frames = sprite_set(rng)
+        built, sheets = atlas.pack_frames(frames, "hero", format="text")
+        self.assertEqual(built.format, "text")
+        text = built.dumps()
+        self.assertTrue(text.startswith(b"\nhero.png\nsize: "))
+        self.assertIn(b"spark\n  rotate: false", text)
+        self.assertIn(b"index: -1", text)
+        parsed = atlas.Atlas.loads(text)
+        self.assertEqual(parsed.dumps(), text)
+        before = {(n, i): image.normalized() for n, i, image in frames}
+        self.assertEqual({(t.name, t.index): image.normalized() for t, image in atlas.frames(parsed, sheets)}, before)
+        with TemporaryDirectory() as directory:
+            atlas.unpack(parsed, sheets, directory)
+            repacked, resheets = atlas.pack_directory(directory, "again", format="text")
+        self.assertEqual({(t.name, t.index): image.normalized() for t, image in atlas.frames(repacked, resheets)}, before)
+        self.assertEqual(parsed.validate(sheets), [])
+        wide = {name: png.Image(image.width * 2, image.height) for name, image in sheets.items()}
+        with self.assertRaises(atlas.AtlasError):
+            list(atlas.frames(parsed, wide))
+        self.assertTrue(parsed.validate(wide))
+        rotated = atlas.Atlas.loads(self.TEXT.replace(b"rotate: false", b"rotate: true", 1))
+        self.assertTrue(rotated.validate())
+        with self.assertRaises(atlas.AtlasError):
+            list(atlas.frames(rotated, {"page.png": png.Image(32, 16)}))
 
 
 @unittest.skipUnless(REAL_PAK.exists(), "Dead Cells res.pak not installed")

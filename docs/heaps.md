@@ -431,8 +431,11 @@ Pillow (faster on 2048 x 2048 sheets, and the only route for interlaced PNGs).
 
 ### Atlases: `heaps.atlas`
 
-Dead Cells does not use libGDX/Heaps *text* atlases. Each `atlas/<name>.atlas`
-is a small binary index (`BATL`) beside its PNG sheet(s):
+`heaps.atlas` reads and writes two index formats and detects which one a file
+is by its content (`BATL` signature, otherwise Heaps text): Dead Cells' binary
+index and the Heaps text atlas (`hxd.res.Atlas`). Both parse into the same
+model, so `info`, `unpack` and `pack` work on either. Each `atlas/<name>.atlas`
+in Dead Cells is a small binary index (`BATL`) beside its PNG sheet(s):
 
 ```
 BATL | sheet: name, tiles..., "" | ... | ""          string = length byte + UTF-8 (255 = u16 length)
@@ -460,6 +463,52 @@ and split over `<name>0.png`, `<name>1.png` ... when needed. A fully
 transparent frame becomes a 0 x 0 tile. Unpack then pack gives
 pixel-identical frames, apart from the colour of fully transparent
 pixels. Pixels of a tile that overflow its frame are clipped by `unpack`.
+
+#### Text atlases
+
+The text format is a page file name, `key: value` page headers, then one block
+per sprite; a blank line ends a page:
+
+```
+hero.png
+size: 256,256
+format: RGBA8888
+filter: Nearest,Nearest
+repeat: none
+run
+  rotate: false
+  xy: 10, 20
+  size: 16, 16
+  orig: 32, 32
+  offset: 4, 8
+  index: 0
+```
+
+`xy` and `size` are the trimmed rectangle in the sheet, `orig` is the frame
+size, and `offset` is measured from the frame's left and *bottom* edge. `index`
+is the frame number; a negative index (`-1`) is frame 0, written back as `-1`.
+`atlas unpack` and `atlas pack` produce the same `<name>-<index>.png` frames
+as for binary atlases, and `Atlas.dumps(format="binary" | "text")` converts
+between the formats (writing text needs each sheet's pixel size,
+`sheet_sizes={"hero.png": (256, 256)}`, when the atlas does not already
+declare it):
+
+```
+python3 tools/res.py atlas info    hero.atlas
+python3 tools/res.py atlas unpack  hero.atlas frames/
+python3 tools/res.py atlas pack    frames/ out/hero.atlas --format text   # a single frame 0 gets index -1
+```
+
+A text atlas that is read and written without edits is reproduced byte for
+byte when it uses the usual layout (properties in the order above, one
+newline style, one indent). Otherwise it is normalised: missing properties are
+written with their defaults, unknown sprite properties move to the end,
+negative indexes become `-1`, and mixed line endings become `\r\n` throughout.
+Page headers are kept verbatim.
+
+Not supported for text atlases: `rotate: true` tiles (Heaps rejects them
+too), sheets whose pixel width differs from the declared `size` (`unpack`
+refuses them), and libGDX `bounds` / `offsets` sprite lines.
 
 ### Colour swaps: `heaps.colorswap`
 

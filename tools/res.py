@@ -10,7 +10,7 @@
     res.py cdb apply base.cdb patch.json -o patched.cdb        (columns / props / create / drop / remove / modify / edit / add; fields removed with {"$remove": true})
     res.py atlas info res.pak:atlas/Rat.atlas
     res.py atlas unpack res.pak:atlas/Rat.atlas out_dir [--sheets DIR]  (untrimmed frames: out_dir/<tile>-<index>.png)
-    res.py atlas pack frames_dir out/myIcon.atlas [--max-size 2048] [--padding 1]  (also writes the sheet PNG(s))
+    res.py atlas pack frames_dir out/myIcon.atlas [--max-size 2048] [--padding 1] [--format text]  (also writes the sheet PNG(s))
     res.py atlas to-json Rat.atlas -o Rat.json   /   res.py atlas from-json Rat.json -o Rat.atlas
     res.py colorswap decode res.pak:atlas/Imp_default_s.png -o Imp.json   (palette PNG -> JSON)
     res.py colorswap encode Imp.json -o Imp_default_s.png
@@ -83,7 +83,7 @@ def run_atlas(args) -> int:
         return 0
     if args.command == "pack":
         index, sheets = atlas.pack_directory(args.directory, Path(args.output).stem, max_size=args.max_size,
-                                             padding=args.padding)
+                                             padding=args.padding, format=args.format)
         out = Path(args.output)
         out.parent.mkdir(parents=True, exist_ok=True)
         for name, image in sheets.items():
@@ -96,6 +96,7 @@ def run_atlas(args) -> int:
     if args.command == "to-json":
         write_json(args.output, index.to_dict())
     elif args.command == "info":
+        print(f"format: {index.format}")
         for sheet in index.sheets:
             print(f"{sheet.name}: {len(sheet.tiles)} tiles")
         names = index.animations()
@@ -183,7 +184,7 @@ def main() -> int:
     command.add_argument("patch")
     command.add_argument("-o", "--output", required=True)
 
-    atlas_parser = groups.add_parser("atlas", help="Dead Cells .atlas files").add_subparsers(dest="command", required=True)
+    atlas_parser = groups.add_parser("atlas", help="binary (BATL) and Heaps text .atlas files").add_subparsers(dest="command", required=True)
     command = atlas_parser.add_parser("info")
     command.add_argument("atlas")
     command = atlas_parser.add_parser("unpack", help="slice the sheets into untrimmed per-frame PNGs")
@@ -196,6 +197,7 @@ def main() -> int:
     command.add_argument("output", help="the .atlas to write; sheets go next to it")
     command.add_argument("--max-size", type=int, default=2048)
     command.add_argument("--padding", type=int, default=1)
+    command.add_argument("--format", choices=("binary", "text"), default="binary", help="index format to write (default: binary)")
     command = atlas_parser.add_parser("to-json")
     command.add_argument("atlas")
     command.add_argument("-o", "--output")

@@ -1,9 +1,10 @@
-"""Dead Cells texture atlases (`atlas/*.atlas` + PNG sheets).
+"""Heaps texture atlases (`*.atlas` + PNG sheets), binary and text.
 
-Pure Python, no game needed (see `tools/res.py atlas ...`). The game does not
-use libGDX/Heaps *text* atlases: each `.atlas` is a small binary index
-(magic `BATL`, checked against the shipped files and DCCM's reader) that names
-the PNG sheet(s) and, per sheet, every sprite frame:
+Pure Python, no game needed (see `tools/res.py atlas ...`). Two index formats
+share one model; `Atlas.loads` detects which one it is given by content.
+
+Dead Cells' binary index (magic `BATL`, checked against the shipped files and
+DCCM's reader) names the PNG sheet(s) and, per sheet, every sprite frame:
 
     BATL
     sheet:  string name ("Rat0.png"), then tiles, then an empty string
@@ -15,17 +16,37 @@ the PNG sheet(s) and, per sheet, every sprite frame:
 
 A string is a length byte then UTF-8 bytes (length byte 255 = a u16 length
 follows); the empty string is the terminator, so tile names are never empty.
+
+The Heaps text index (`hxd.res.Atlas`, the libGDX layout) is read the way
+Heaps reads it, line by line:
+
+    (blank line)
+    page.png                    sheet file, relative to the atlas
+    size: 256,256               page header: `key: value` lines (size, format, filter, repeat)
+    sprite                      a line without ": " starts a sprite
+      rotate: false
+      xy: 10, 20                the trimmed rectangle in the sheet
+      size: 16, 16
+      orig: 32, 32              the untrimmed frame size
+      offset: 4, 8              left / BOTTOM offset of the rectangle in the frame
+      index: -1                 frame number, -1 = none
+
+A blank line ends a page. The model keeps the top-left `dx, dy` of the binary
+format: text `offset` y is `frame_h - (h + dy)`. A negative `index` means
+frame 0 (`Tile.indexed` is then False). Header lines are kept verbatim in
+`Sheet.props`; unknown sprite properties in `Tile.extra`.
+
 Animations are tiles that share a name and differ by `index`; the game finds
 them by `(name, index)`.
 
     from heaps import atlas, png
 
-    index = atlas.Atlas.loads(open("Rat.atlas", "rb").read())
+    index = atlas.Atlas.loads(open("Rat.atlas", "rb").read())    # binary or text
     sheets = {"Rat0.png": png.read("Rat0.png")}
     for tile, frame in atlas.frames(index, sheets):
         ...                                   # frame: untrimmed RGBA Image
 
-    built, sheet_images = atlas.pack_frames(frame_list, "myIcon")
+    built, sheet_images = atlas.pack_frames(frame_list, "myIcon")        # or format="text"
     open("myIcon.atlas", "wb").write(built.dumps())
 """
 
@@ -61,7 +82,11 @@ class AtlasError(ValueError):
 @dataclass
 class Tile:
     """One sprite frame. `(x, y, w, h)` is the trimmed rectangle in the sheet,
-    `(dx, dy)` its position inside the untrimmed `frame_w` x `frame_h` frame."""
+    `(dx, dy)` its position inside the untrimmed `frame_w` x `frame_h` frame.
+
+    The last three fields only matter for the text format: `rotate` is the
+    verbatim `rotate:` value, `indexed` is False when the text index is
+    negative, `extra` holds unknown `key: value` sprite properties in file order."""
 
     name: str
     index: int
@@ -73,6 +98,9 @@ class Tile:
     dy: int
     frame_w: int
     frame_h: int
+    rotate: str = "false"
+    indexed: bool = True
+    extra: tuple[tuple[str, str], ...] = ()
 
     def fields(self) -> tuple[int, ...]:
         return (self.index, self.x, self.y, self.w, self.h, self.dx, self.dy, self.frame_w, self.frame_h)
@@ -80,8 +108,24 @@ class Tile:
 
 @dataclass
 class Sheet:
+    """A sheet image and its tiles. `props` (text format): the page header as
+    `(key, value)` lines; `blank_before`: blank lines before the page."""
+
     name: str
     tiles: list[Tile] = field(default_factory=list)
+    props: list[tuple[str, str]] = field(default_factory=list)
+    blank_before: int = 1
+
+    def declared_size(self) -> tuple[int, int] | None:
+        """The `size:` of a text page, if it has a readable one."""
+        for key, value in self.props:
+            if key == "size":
+                try:
+                    width, height = (int(part) for part in value.split(","))
+                except ValueError:
+                    return None
+                return width, height
+        return None
 
 
 class _Reader:
@@ -104,22 +148,53 @@ class _Reader:
         return self.take(length).decode("utf-8", "surrogateescape")
 
 
-class Atlas:
-    """An ordered list of sheets, each with its tiles (file order is kept)."""
+_TEXT_DEFAULT_PROPS = (("format", "RGBA8888"), ("filter", "Nearest,Nearest"), ("repeat", "none"))
+_FORMATS = ("binary", "text")
 
-    def __init__(self, sheets: list[Sheet] | None = None) -> None:
+
+def _pair(key: str, value: str) -> tuple[int, int]:
+    try:
+        first, second = value.split(",")
+        return int(first.strip()), int(second.strip())
+    except ValueError:
+        raise AtlasError(f"Malformed {key!r} value {value!r}: expected 'a, b'") from None
+
+
+class Atlas:
+    """An ordered list of sheets, each with its tiles (file order is kept).
+
+    `format` is `"binary"` or `"text"` and selects what `dumps()` writes. For
+    text atlases `newline`, `indent` (before sprite properties) and `trailer`
+    (the whitespace after the last line) are kept so unmodified files are
+    written back byte for byte."""
+
+    def __init__(self, sheets: list[Sheet] | None = None, format: str = "binary") -> None:
+        if format not in _FORMATS:
+            raise AtlasError(f"Unknown atlas format {format!r}")
         self.sheets: list[Sheet] = sheets if sheets is not None else []
+        self.format = format
+        self.newline = "\n"
+        self.indent = "  "
+        self.trailer = "\n"
 
     def __eq__(self, other: object) -> bool:
-        return isinstance(other, Atlas) and self.sheets == other.sheets
+        if not isinstance(other, Atlas) or self.sheets != other.sheets or self.format != other.format:
+            return False
+        return self.format == "binary" or (self.newline, self.indent, self.trailer) == (other.newline, other.indent, other.trailer)
 
-    # -- binary form -----------------------------------------------------
+    # -- parsing -----------------------------------------------------------
 
     @classmethod
     def loads(cls, data: bytes | bytearray | memoryview) -> "Atlas":
+        """Parse a binary (`BATL`) or text atlas, detected by content."""
+        data = bytes(data)
+        return cls.loads_binary(data) if data[:4] == MAGIC else cls.loads_text(data)
+
+    @classmethod
+    def loads_binary(cls, data: bytes | bytearray | memoryview) -> "Atlas":
         data = bytes(data)
         if data[:4] != MAGIC:
-            raise AtlasError("Not a Dead Cells atlas: missing BATL signature")
+            raise AtlasError("Not a binary atlas: missing BATL signature")
         reader = _Reader(data)
         reader.position = 4
         atlas = cls()
@@ -140,10 +215,94 @@ class Atlas:
         return atlas
 
     @classmethod
+    def loads_text(cls, data: bytes | bytearray | memoryview) -> "Atlas":
+        """Parse a Heaps text atlas with the same line rules as `hxd.res.Atlas`
+        (lines are trimmed; a page header is the run of lines containing `:`;
+        a sprite property is a `key: value` line; a blank line ends a page)."""
+        try:
+            text = bytes(data).decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise AtlasError("Not an atlas: neither a BATL signature nor UTF-8 text") from None
+        body = text.rstrip(" \t\r\n")
+        if not body:
+            raise AtlasError("Empty atlas")
+        atlas = cls(format="text")
+        atlas.trailer = text[len(body):]
+        atlas.newline = "\r\n" if "\r\n" in text else "\n"
+        lines = body.split("\n")
+        indent = None
+        position = 0
+        blank = 0
+        while position < len(lines):
+            line = lines[position].strip()
+            position += 1
+            if not line:
+                blank += 1
+                continue
+            sheet = Sheet(line, blank_before=blank)
+            blank = 0
+            while position < len(lines) and ":" in lines[position]:
+                key, separator, value = lines[position].strip().partition(": ")
+                if not separator:
+                    raise AtlasError(f"Malformed page header line {lines[position].strip()!r} in {sheet.name!r}")
+                sheet.props.append((key, value))
+                position += 1
+            while position < len(lines):
+                name = lines[position].strip()
+                position += 1
+                if not name:
+                    break
+                if ": " in name:
+                    continue  # Heaps ignores property lines outside a sprite
+                values = {"xy": (0, 0), "size": (0, 0), "offset": (0, 0), "orig": (0, 0)}
+                raw_index, rotate, extra = 0, "false", []
+                while position < len(lines):
+                    key, separator, value = lines[position].strip().partition(": ")
+                    if not separator:
+                        break
+                    if indent is None:
+                        raw = lines[position]
+                        indent = raw[:len(raw) - len(raw.lstrip())]
+                    position += 1
+                    if key in values:
+                        values[key] = _pair(key, value)
+                    elif key == "index":
+                        try:
+                            raw_index = int(value.strip())
+                        except ValueError:
+                            raise AtlasError(f"Malformed 'index' value {value!r} for {name!r}") from None
+                    elif key == "rotate":
+                        rotate = value
+                    elif key in ("bounds", "offsets"):
+                        raise AtlasError(f"Sprite {name!r}: libGDX '{key}:' atlases are not readable by Heaps")
+                    else:
+                        extra.append((key, value))
+                (x, y), (w, h), (frame_w, frame_h), (dx, bottom) = values["xy"], values["size"], values["orig"], values["offset"]
+                sheet.tiles.append(Tile(name, max(raw_index, 0), x, y, w, h, dx, frame_h - (h + bottom), frame_w, frame_h,
+                                        rotate, raw_index >= 0, tuple(extra)))
+            atlas.sheets.append(sheet)
+        if indent is not None:
+            atlas.indent = indent
+        return atlas
+
+    @classmethod
     def load(cls, path: str | Path) -> "Atlas":
         return cls.loads(Path(path).read_bytes())
 
-    def dumps(self) -> bytes:
+    # -- writing -----------------------------------------------------------
+
+    def dumps(self, format: str | None = None, *, sheet_sizes: Mapping[str, tuple[int, int]] | None = None) -> bytes:
+        """The atlas in its own `format`, or convert with `format="binary"` /
+        `"text"`. Text needs every sheet's pixel size: from its `size:` header or
+        `sheet_sizes` (`{sheet name: (width, height)}`)."""
+        format = format or self.format
+        if format == "text":
+            return self._dumps_text(sheet_sizes or {})
+        if format != "binary":
+            raise AtlasError(f"Unknown atlas format {format!r}")
+        return self._dumps_binary()
+
+    def _dumps_binary(self) -> bytes:
         out = bytearray(MAGIC)
 
         def string(text: str) -> None:
@@ -172,21 +331,82 @@ class Atlas:
         out.append(0)
         return bytes(out)
 
-    def save(self, path: str | Path) -> None:
-        Path(path).write_bytes(self.dumps())
+    def _dumps_text(self, sheet_sizes: Mapping[str, tuple[int, int]]) -> bytes:
+        if not self.sheets:
+            raise AtlasError("A text atlas needs at least one sheet")
+        lines: list[str] = []
+        for sheet in self.sheets:
+            if not sheet.name or "\n" in sheet.name or "\r" in sheet.name:
+                raise AtlasError(f"Invalid sheet name {sheet.name!r}")
+            props = list(sheet.props)
+            if sheet.declared_size() is None:
+                if sheet.name not in sheet_sizes:
+                    raise AtlasError(f"Sheet {sheet.name!r} has no size: pass sheet_sizes to write a text atlas")
+                width, height = sheet_sizes[sheet.name]
+                props = [("size", f"{width},{height}")] + [p for p in props if p[0] != "size"]
+                if len(props) == 1:
+                    props += _TEXT_DEFAULT_PROPS
+            lines.extend([""] * sheet.blank_before)
+            lines.append(sheet.name)
+            for key, value in props:
+                lines.append(f"{key}: {value}")
+            for tile in sheet.tiles:
+                if not tile.name or ":" in tile.name or "\n" in tile.name or "\r" in tile.name or tile.name != tile.name.strip():
+                    raise AtlasError(f"Tile name {tile.name!r} cannot be written to a text atlas")
+                lines.append(tile.name)
+                lines.append(f"{self.indent}rotate: {tile.rotate}")
+                lines.append(f"{self.indent}xy: {tile.x}, {tile.y}")
+                lines.append(f"{self.indent}size: {tile.w}, {tile.h}")
+                lines.append(f"{self.indent}orig: {tile.frame_w}, {tile.frame_h}")
+                lines.append(f"{self.indent}offset: {tile.dx}, {tile.frame_h - (tile.h + tile.dy)}")
+                lines.append(f"{self.indent}index: {tile.index if tile.indexed else -1}")
+                for key, value in tile.extra:
+                    lines.append(f"{self.indent}{key}: {value}")
+        return (self.newline.join(lines) + self.trailer).encode("utf-8")
+
+    def save(self, path: str | Path, format: str | None = None, **options) -> None:
+        Path(path).write_bytes(self.dumps(format, **options))
 
     # -- JSON form (for hand editing) --------------------------------------
 
     def to_dict(self) -> dict:
-        return {"sheets": [{"name": sheet.name, "tiles": [
-            {"name": t.name, "index": t.index, "rect": [t.x, t.y, t.w, t.h], "offset": [t.dx, t.dy],
-             "frame": [t.frame_w, t.frame_h]} for t in sheet.tiles]} for sheet in self.sheets]}
+        def tile_dict(t: Tile) -> dict:
+            item = {"name": t.name, "index": t.index, "rect": [t.x, t.y, t.w, t.h], "offset": [t.dx, t.dy],
+                    "frame": [t.frame_w, t.frame_h]}
+            if t.rotate != "false":
+                item["rotate"] = t.rotate
+            if not t.indexed:
+                item["indexed"] = False
+            if t.extra:
+                item["extra"] = [list(pair) for pair in t.extra]
+            return item
+
+        def sheet_dict(sheet: Sheet) -> dict:
+            item = {"name": sheet.name, "tiles": [tile_dict(t) for t in sheet.tiles]}
+            if self.format == "text":
+                item["props"] = [list(pair) for pair in sheet.props]
+                item["blank_before"] = sheet.blank_before
+            return item
+
+        document = {"sheets": [sheet_dict(sheet) for sheet in self.sheets]}
+        if self.format == "text":
+            document = {"format": "text", "newline": self.newline, "indent": self.indent, "trailer": self.trailer, **document}
+        return document
 
     @classmethod
     def from_dict(cls, data: dict) -> "Atlas":
         try:
-            return cls([Sheet(sheet["name"], [Tile(t["name"], t["index"], *t["rect"], *t["offset"], *t["frame"])
-                                              for t in sheet["tiles"]]) for sheet in data["sheets"]])
+            def tile(t: dict) -> Tile:
+                return Tile(t["name"], t["index"], *t["rect"], *t["offset"], *t["frame"], t.get("rotate", "false"),
+                            t.get("indexed", True), tuple((k, v) for k, v in t.get("extra", ())))
+
+            atlas = cls([Sheet(sheet["name"], [tile(t) for t in sheet["tiles"]],
+                               [(k, v) for k, v in sheet.get("props", ())], sheet.get("blank_before", 1))
+                         for sheet in data["sheets"]], data.get("format", "binary"))
+            atlas.newline = data.get("newline", atlas.newline)
+            atlas.indent = data.get("indent", atlas.indent)
+            atlas.trailer = data.get("trailer", atlas.trailer)
+            return atlas
         except (KeyError, TypeError, ValueError) as error:
             raise AtlasError(f"Malformed atlas document: {error!r}") from error
 
@@ -206,15 +426,23 @@ class Atlas:
 
     def validate(self, sheets: Mapping[str, "png.Image"] | None = None) -> list[str]:
         """Human-readable problems: rectangles outside their sheet image (when
-        `sheets` are given), trimmed rectangles that overflow their frame."""
+        `sheets` are given), trimmed rectangles that overflow their frame,
+        rotated tiles and scaled sheets (not readable by `frames`)."""
         problems = []
         for sheet, tile in self.tiles():
             label = f"{tile.name}[{tile.index}]"
             if tile.dx + tile.w > tile.frame_w or tile.dy + tile.h > tile.frame_h:
                 problems.append(f"{label}: trimmed rectangle overflows the {tile.frame_w}x{tile.frame_h} frame")
+            if tile.rotate == "true":
+                problems.append(f"{label}: rotated tiles are not supported")
             image = None if sheets is None else sheets.get(sheet.name)
             if image is not None and (tile.x + tile.w > image.width or tile.y + tile.h > image.height):
                 problems.append(f"{label}: rectangle is outside {sheet.name} ({image.width}x{image.height})")
+        for sheet in self.sheets:
+            image = None if sheets is None else sheets.get(sheet.name)
+            declared = sheet.declared_size()
+            if image is not None and declared is not None and declared[0] != image.width:
+                problems.append(f"{sheet.name}: declares width {declared[0]} but the image is {image.width} wide (scaled sheet)")
         return problems
 
 
@@ -223,6 +451,8 @@ class Atlas:
 def frame(tile: Tile, sheet_image: "png.Image") -> "png.Image":
     """The untrimmed frame of `tile`: transparent `frame_w` x `frame_h` with the
     trimmed pixels at `(dx, dy)`. Pixels that overflow the frame are clipped."""
+    if tile.rotate == "true":
+        raise AtlasError(f"Tile {tile.name!r}[{tile.index}] is rotated; rotated tiles are not supported")
     result = png.Image(tile.frame_w, tile.frame_h)
     if tile.w and tile.h:
         if tile.x + tile.w > sheet_image.width or tile.y + tile.h > sheet_image.height:
@@ -237,7 +467,11 @@ def frames(index: Atlas, sheets: Mapping[str, "png.Image"] | Callable[[str], "pn
     cache: dict[str, png.Image] = {}
     for sheet, tile in index.tiles():
         if sheet.name not in cache:
-            cache[sheet.name] = sheets(sheet.name) if callable(sheets) else sheets[sheet.name]
+            image = sheets(sheet.name) if callable(sheets) else sheets[sheet.name]
+            declared = sheet.declared_size()
+            if declared is not None and declared[0] != image.width:
+                raise AtlasError(f"Sheet {sheet.name!r} is {image.width} wide but the atlas declares {declared[0]}: scaled sheets are not supported")
+            cache[sheet.name] = image
         yield tile, frame(tile, cache[sheet.name])
 
 
@@ -314,11 +548,15 @@ def _shelf(sizes: list[tuple[int, int, int]], width: int, max_height: int, paddi
 
 
 def pack_frames(items: list[tuple[str, int, "png.Image"]], basename: str, *, max_size: int = 2048,
-                padding: int = 1, power_of_two: bool = True) -> tuple[Atlas, dict[str, "png.Image"]]:
+                padding: int = 1, power_of_two: bool = True, format: str = "binary") -> tuple[Atlas, dict[str, "png.Image"]]:
     """Trim each frame to its non-transparent pixels and shelf-pack them onto
     as few sheets of at most `max_size` as it takes. Returns the atlas and
     `{sheet name: image}` (`basename.png`, or `basename0.png`, `basename1.png`...).
-    A fully transparent frame becomes a 0x0 tile with no pixels."""
+    A fully transparent frame becomes a 0x0 tile with no pixels. `format="text"`
+    builds a Heaps text atlas: each page gets `size`, `format`, `filter`, `repeat`
+    headers, and a name with a single frame 0 is written with `index: -1`."""
+    if format not in _FORMATS:
+        raise AtlasError(f"Unknown atlas format {format!r}")
     if not items:
         raise AtlasError("Nothing to pack")
     if not 0 < max_size <= _U16:
@@ -364,11 +602,13 @@ def pack_frames(items: list[tuple[str, int, "png.Image"]], basename: str, *, max
     if not layouts:  # every frame was empty
         layouts.append((1, 1, {}))
 
-    atlas = Atlas()
+    atlas = Atlas(format=format)
     images: dict[str, png.Image] = {}
     multiple = len(layouts) > 1
     for number, (width, height, placed) in enumerate(layouts):
         sheet = Sheet(f"{basename}{number}.png" if multiple else f"{basename}.png")
+        if format == "text":
+            sheet.props = [("size", f"{width},{height}"), *_TEXT_DEFAULT_PROPS]
         image = png.Image(width, height)
         for i in sorted(placed):
             tile, pixels = entries[i]
@@ -383,6 +623,12 @@ def pack_frames(items: list[tuple[str, int, "png.Image"]], basename: str, *, max
     # Keep the on-disk order stable and independent of packing order.
     for sheet in atlas.sheets:
         sheet.tiles.sort(key=lambda t: (t.name, t.index))
+    if format == "text":
+        counts: dict[str, int] = {}
+        for _, tile in atlas.tiles():
+            counts[tile.name] = counts.get(tile.name, 0) + 1
+        for _, tile in atlas.tiles():
+            tile.indexed = not (counts[tile.name] == 1 and tile.index == 0)
     return atlas, images
 
 
