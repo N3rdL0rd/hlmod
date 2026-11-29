@@ -47,11 +47,10 @@ scripts too, and several mods with hlmod scripts can be active together (the gam
 only one mod with a `Scripts/` folder; `hlmod/` is not that folder). The game lists a mod only
 if it has `settings.json` plus either `res.pak` or a `Scripts/` folder, so a script-only mod
 ships a `res.pak` (the game merges it over its own; a pak with one placeholder file is enough:
-`tools/res.py pak pack`; [not verified with a real Workshop item]) and not a `Scripts/` folder.
+`tools/res.py pak pack`) and not a `Scripts/` folder.
 
-Only **active** Workshop mods run: the game activates the subscribed mods listed in the save
-(`ModManager.activateMod` -> `ScriptManager.loadScripts`, which dcmod hooks), and the owner
-id is the mod's folder name (its Workshop id).
+Only **active** Workshop mods run: the game activates the subscribed mods listed in the save,
+and the owner id is the mod's folder name (its Workshop id).
 
 ## When scripts run
 
@@ -187,9 +186,7 @@ HLMOD_WORKSHOP_DIRS=/tmp/mymod ...        # or workshop_script_dirs = "/tmp/mymo
 with `run_workshop_scripts = true` in `hlmod.toml`. The scripts run at `game_ready` (next frame),
 owner id `local-<folder name>`. Edit-and-restart is the loop; from the REPL,
 `dcmod.scripts.start_owner("local-mymod", "/tmp/mymod", "local")` re-runs a folder and replaces its
-listeners. To exercise the Workshop path without Steam, call
-`ScriptManager.get_instance().loadScripts("<mod dir>/Scripts/")` (the game's own function; the hook
-starts `<mod dir>/hlmod/*.hx` as owner `<mod dir name>`) and `ScriptManager.get_instance().reset()` to deactivate.
+listeners.
 
 ## Security
 

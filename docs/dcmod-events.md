@@ -24,8 +24,7 @@ def on_level(level, level_id):
     print("entered", level_id)          # e.g. "PrisonStart"
 ```
 
-Every hook behind these events is `optional` and `safe`: a bug in a listener is
-logged, and a game build that lacks a hooked function only disables the events
+A game build that lacks a hooked function only disables the events
 that need it (with a warning). All arguments are the game's own objects
 (`stubs.en.Hero`, `stubs.en.Mob`, ...), so every field and method is available.
 
@@ -42,13 +41,7 @@ setting with a code-execution warning: see [dcmod hscript mods](./dcmod-scripts.
 | `hero_healed(hero, amount)` | after `Hero.heal`, with the life actually gained (never 0) |
 | `hero_died(hero)` | the hero really dies (not when the game prevents the death); `hero.life` is 0, death cinematic not started |
 
-`hero_placed` costs nothing per frame after it fired: dcmod subscribes to
-`hero_update` for the single frame it needs and unsubscribes again.
-
-Not provided: hero attack, dash and jump. The hero's movement and attack states
-are driven from one large `fixedUpdate` and a state machine with no function
-that fires once per action with plain parameters, so any hook would either
-miss cases or run every frame. Poll the hero in `hero_update` if you need them.
+Not provided: hero attack, dash and jump. Poll the hero in `hero_update` if you need them.
 
 ## Mobs
 
@@ -73,16 +66,7 @@ Dead Cells has two separate systems and the events follow them:
 | `level_left(level, level_id)` | the level stops being active: the hero used an exit, or the level is being disposed (death, run ended, quit to menu). Always preceded by `level_entered` for the same level, at most once |
 
 Typical order for a run: `run_started`, `level_entered`, `mob_spawned` x N (these
-actually come first while the level is being built), `hero_ready`,
+come first while the level is being built), `hero_ready`,
 `hero_placed`, ..., `hero_died`, `level_left`, `run_ended`.
 
-## Which game functions are hooked
-
-| Events | Game function |
-|---|---|
-| `hero_damaged` / `hero_healed` / `hero_died` | `en.Hero.onDamage` / `en.Hero.heal` / `en.Hero.onDie` |
-| `mob_spawned` / `mob_damaged` / `mob_killed` | `en.Mob.init` / `en.Mob.onDamage` / `en.Mob.onDie` |
-| `item_picked_up` | `en.Hero.applyItemPickEffect` (outermost call only) |
-| `loot_picked_up` / `loot_spawned` | `en.Loot.pickUp` (the base every loot class calls first) / `en.$Loot.create` |
-| `item_dropped` | `en.inter.ItemDrop.init` |
-| `level_entered` / `level_left` | `pr.Level.resume` / `pr.Level.hide` and `pr.Level.onDispose` (`Level.__constructor__` and `Game.activateSubLevel` take by-reference parameters and cannot be hooked) |
+The hooked game functions are listed in [dcmod gameplay event hooks](./contributing/dcmod-event-hooks.md).
