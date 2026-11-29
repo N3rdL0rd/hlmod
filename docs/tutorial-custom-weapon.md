@@ -78,10 +78,10 @@ Edit the file and restart (or use [`just dev`](./dev-loop.md)) to iterate.
 | Trigger | `user32.GetAsyncKeyState` P/Invoke, so Windows only | a `dcmod.console` command, any platform |
 | Platform | Windows (Linux experimental) | Linux and Windows |
 
-Where hlmod is **harder**, honestly:
+Where hlmod is harder:
 
-- **Discoverability.** Names come from the generated stubs and from decompiling
-  the game (`stubs/tool/weap/DashSword.pyi`, crashlink). DCCM's compiled
+- **Discoverability.** Names come from the generated stubs
+  (`stubs/tool/weap/DashSword.pyi`). DCCM's compiled
   proxies give IntelliSense with real types; hlmod's stubs name classes
   (`InventItem | None`) and anonymous structures (`Anon_id_kind_..._4a5e81`),
   but array element types are not recoverable from the bytecode, so you still
@@ -90,7 +90,7 @@ Where hlmod is **harder**, honestly:
   default", and a plain `bool`/`int`/`float` is boxed for you when the
   parameter is a defaulted primitive or `Null<T>` (see `dcmod.menu`). Only a real
   by-reference `hl.Ref<T>` parameter still needs a hand-built `HlRef`.
-- **Python subclasses of native classes are newer ground** than C# subclasses.
+- **Python subclasses of native classes.**
   Overrides of methods Haxe inlined cannot be intercepted, and a mistake in
   one surfaces as a Python traceback inside the game rather than a compile
   error.
