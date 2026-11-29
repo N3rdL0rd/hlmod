@@ -34,14 +34,14 @@ Workshop hscript mods can listen to all of them with `run_workshop_scripts` on: 
 
 | Event | Fires |
 |---|---|
-| `before_init` | `Boot.main`, before `res.pak` is mounted |
-| `assets_ready` | `res.pak` mounted, `data.cdb` not parsed yet |
-| `game_init(boot)` / `game_ready(boot)` | engine up / `Main` constructed |
-| `data_loaded` | the game parsed `data.cdb` (and on reload); `stubs.Data.*` populated |
+| `before_init` | at startup, before the game's resources are mounted |
+| `assets_ready` | resources mounted, game data not parsed yet |
+| `game_init(boot)` / `game_ready(boot)` | the engine is up / the main game object exists |
+| `data_loaded` | the game parsed its data (also on reload); `stubs.Data.*` is populated |
 | `frame` | every engine frame (also ticks `modcore.scheduler`) |
-| `run_started(game)` / `run_ended(game)` | a `pr.Game` (run or hub) was built / is about to be disposed |
+| `run_started(game)` / `run_ended(game)` | a run (or the hub) started / is about to end |
 | `game_update(game)` / `game_post_update(game)` | per gameplay frame |
-| `hero_ready(hero)` | the hero is awake in a level, at tile (0, 0): the game moves it to the spawn just before the first frame, so read the spawn position from the first `hero_update` (use this, not `Hero.init`, which runs twice) |
+| `hero_ready(hero)` | the hero is awake in a level, at tile (0, 0): the game moves it to the spawn just before the first frame, so read the spawn position from the first `hero_update` (use this, not `Hero.init`, which runs twice per hero) |
 | `hero_update(hero)` / `hero_dispose(hero)` | per frame / before disposal |
 | `save_loading` / `save_loaded(user)` / `before_save(user)` / `after_save(user)` | the current slot is read / written |
 | `save_copied(from, to)` / `save_deleted(slot)` | slot operations |

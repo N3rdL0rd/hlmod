@@ -190,18 +190,12 @@ listeners.
 
 ## Security
 
-hlmod runs the stock hscript interpreter that is in the game and gives it a fixed, small global
-scope, but **hscript is not a sandbox, and neither is this**:
+Scripts run in the game's own hscript interpreter with a small, fixed global scope. **They are not sandboxed.**
 
-* The interpreter has no `Type`, `Reflect`, `Sys`, `File`, class names, `import` or `new` for
-  game classes, and `Hlmod` offers no file, process or network function: the usual escape routes
-  are closed *by name*.
-* Event arguments and `Hlmod.game()` / `Hlmod.hero()` are **live** game objects, and hscript reads
-  and writes any field and calls any method of an object it holds (HashLink reflection; only the
-  game's own interpreter blocks `p_*` names, ours does not). A script can therefore change a run
-  (`hero.life = 9999`), the game's state, saves it can reach, and anything else reachable from those
-  objects. hlmod has not audited that object graph for a path to a class object or to native I/O
-  (for example through fields that hold classes), so assume a hostile script might find one.
+* `Hlmod` offers no file, process or network function, and the interpreter has no `Type`, `Reflect`, `Sys` or `File`.
+* Event arguments and `Hlmod.game()` / `Hlmod.hero()` are live game objects. A script can read and write any
+  field and call any method of an object it holds, so it can change a run (`hero.life = 9999`), the game's state,
+  saves it can reach, and anything else reachable from those objects. Assume a hostile script can reach native I/O.
 * A script runs on the game's main thread with no time limit: an endless loop freezes the game.
 * The setting exists because of all this. It is the equivalent of installing a Python mod from the
   Workshop's author: only run scripts of authors you trust, and use `workshop_script_mods` to name them.
