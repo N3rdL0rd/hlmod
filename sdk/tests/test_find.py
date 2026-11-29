@@ -188,6 +188,7 @@ class FixtureBytecodeTests(unittest.TestCase):
         first = bytecode_index.ensure_index(target)
         self.addCleanup(first.close)
         self.assertEqual(finder.search(first, "alphaMarker", kinds=["function"])["results"]["function"]["total"], 1)
+        first.close()  # Windows cannot delete an SQLite file that is still open
         self.assertTrue(compile_fixture(self.variant("Beta"), target))
         messages: list[str] = []
         second = bytecode_index.ensure_index(target, progress=messages.append)

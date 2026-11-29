@@ -14,7 +14,6 @@ from enum import Enum, auto
 from pathlib import Path
 from typing import Callable, Optional
 
-import requests
 
 from .registry import record_install
 
@@ -24,6 +23,17 @@ REPO = "N3rdL0rd/hlmod"
 PYTHON_VER = "3.13"
 BASE_FILENAME = f"hlmod-hl-nightly-python{PYTHON_VER}-"
 FILENAME_END = ".zip"
+try:  # only the download path needs it; pack, find and install-mod must import without it
+    import requests
+except ImportError:  # pragma: no cover - exercised by CI without the dependency installed
+    requests = None
+
+
+def _need_requests() -> None:
+    if requests is None:
+        raise RuntimeError("the `requests` package is needed to download hlmod builds: pip install requests")
+
+
 REQUEST_TIMEOUT = 15
 DOWNLOAD_TIMEOUT = 60
 CANCELLED = "Installation cancelled."
@@ -174,6 +184,7 @@ def map_value(x, src_min, src_max, dst_min, dst_max):
 
 
 def resolve_run_id(version: str, callbacks: InstallCallbacks) -> tuple[str, int]:
+    _need_requests()
     """Returns `(resolved_sha, run_id)` for the given version ("latest" or a
     commit SHA)."""
     if version == "latest":
@@ -207,6 +218,7 @@ def resolve_run_id(version: str, callbacks: InstallCallbacks) -> tuple[str, int]
 
 
 def download(run_id: int, build_type: str, directory: str, version: str, callbacks: InstallCallbacks) -> str:
+    _need_requests()
     callbacks.on_status(f"Downloading hlmod {version[0:7]} from {run_id}")
     callbacks.on_progress(10)  # 10-60% will be downloading
     url = f"https://nightly.link/{REPO}/actions/runs/{run_id}/{BASE_FILENAME}{build_type}{FILENAME_END}"

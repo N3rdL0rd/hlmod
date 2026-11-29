@@ -61,8 +61,9 @@ def archive_of(*sizes):
 def sparse_file(path, size):
     with open(path, "wb") as handle:
         handle.truncate(size)
-    if os.stat(path).st_blocks * 512 > 64 << 20:
-        raise unittest.SkipTest("filesystem does not support sparse files")
+    blocks = getattr(os.stat(path), "st_blocks", None)  # not available on Windows
+    if blocks is None or blocks * 512 > 64 << 20:
+        raise unittest.SkipTest("cannot rely on sparse files on this platform or filesystem")
 
 
 def parse_entries(header):

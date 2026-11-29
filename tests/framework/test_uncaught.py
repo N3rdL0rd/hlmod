@@ -1,6 +1,7 @@
 """modcore._uncaught: resolving the on_uncaught_error policy. Pure Python."""
 
 import sys
+import os
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ class ResolveTests(unittest.TestCase):
         mode, watchdog, directory, problems, source = self.resolve(
             table={"on_uncaught_error": "Exit", "uncaught_watchdog": 3, "crash_dir": "/var/crash"})
         self.assertEqual((mode, watchdog, directory, problems, source),
-                         ("exit", 3.0, "/var/crash", [], "[hlmod] uncaught_watchdog"))
+                         ("exit", 3.0, os.path.abspath("/var/crash"), [], "[hlmod] uncaught_watchdog"))
 
     def test_environment_beats_toml(self):
         mode, watchdog, _, _, source = self.resolve({"HLMOD_ON_UNCAUGHT": "continue", "HLMOD_UNCAUGHT_WATCHDOG": "0"},
