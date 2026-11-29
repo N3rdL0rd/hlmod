@@ -79,6 +79,49 @@ operations exist as methods on `Sheet` for `@data.patch()` functions
 Almost no Dead Cells sub-sheet has an id column, so index paths are the usual
 choice for `strikeChain`.
 
+### Adding and changing columns and sheets
+
+`data.set` needs the column to exist. To give a sheet a field of your own (for example one
+your Python or hscript code reads), add the column first:
+
+```python
+data.add_column("weapon", "rarity", "3", default=1)                 # int, optional, 1 on every weapon
+data.add_column("weapon@strikeChain", "scale", "4", default=1.0)    # a column of the nested strikes
+data.add_column("item", "twin", "6:item")                           # reference to an item line
+data.set("weapon", "Rapier", "rarity", 3)
+data.set("weapon", "Rapier", "glow", True, create=True)             # add_column + set in one step
+```
+
+New columns are optional by default, so lines without a value stay valid and the game's own
+code ignores the extra field. `default` is written to every existing line (every nested item for a
+`sheet@column` sheet). `data.set` on a column that does not exist is logged as an error that
+names `add_column`.
+
+The rest of the schema operations:
+
+```python
+data.rename_column("item", "note", "memo")             # rewrites every line
+data.retype_column("item", "kind", "5:Melee,Ranged,Magic")   # only lossless conversions by default
+data.retype_column("item", "tier", "3", convert={"map": {"low": 1, "high": 3}, "default": 2})
+data.remove_column("item", "legacy")
+data.add_sheet("quest", [{"name": "id", "type": "0", "opt": False}, {"name": "reward", "type": "6:item"}],
+               lines=[{"id": "q1", "reward": "Rapier"}])
+data.remove_sheet("quest")
+```
+
+`retype_column` converts int to float, int/float/bool to string, string/file/id among each other,
+enum to string and back, wider enums and flags, and reference to string and back; every other
+change needs an explicit `convert` (`"drop"`, a `{"map": ...}` table, or a function) and
+otherwise raises with the suggestion. Removing an id column or a sheet that a reference column
+elsewhere points at is refused unless `force=True`. The same operations are the `columns`,
+`create` and `drop` sections of JSON patch documents (see the
+[`heaps.cdb` reference](./heaps.md#changing-the-schema)); `tools/res.py cdb diff` produces them.
+
+When two mods add the same column with the same definition, it is added once. A different
+definition of an existing column is logged as a warning and the first one stays. A mod that sets
+a column another mod removed reports the remover in the log, and a mod that removes a column
+another mod wrote values into warns.
+
 ### Validation
 
 `CastleDB.validate()` returns a list of `Problem`s (it never raises on bad
