@@ -14,7 +14,7 @@ class GameFileSystem implements FileSystem {
         var dirEntry = new GameFileEntry("dir", null, [base, shadow]);
         dict.set("dir", dirEntry);
         root = new GameFileEntry("", null, [file("title.txt", "Base Game Title"), file("credits.txt", "Base Game Credits"),
-            file("data.cdb", cdb), file("big.txt", StringTools.rpad("", "B", 300)), file("untouched.txt", "Untouched Base"), file("replaced.txt", "Base Replaced"), file("layer.txt", "Base Layer"), dirEntry]);
+            file("data.cdb", cdb), file("big.txt", StringTools.rpad("", "B", 300)), file("big2.txt", StringTools.rpad("", "B", 300)), file("untouched.txt", "Untouched Base"), file("replaced.txt", "Base Replaced"), file("layer.txt", "Base Layer"), dirEntry]);
         dict.set("", root);
     }
 

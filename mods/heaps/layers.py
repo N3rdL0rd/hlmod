@@ -336,6 +336,38 @@ class DirLayer(Layer):
                 yield name if relative == "." else f"{relative}/{name}"
 
 
+class _ReplacementDirs:
+    """The directories that `replace()` registrations imply: a replaced path
+    below a directory lists there (and makes the directory exist) even when
+    no layer or base file does. Listing-only; not a mounted layer."""
+
+    name = REPLACE
+
+    def __init__(self, replacements: list[_Replacement]) -> None:
+        self._replacements = replacements
+
+    def holds(self, path: str) -> bool:
+        """Whether some replaced resource lies below directory `path`."""
+        prefix = f"{path}/" if path else ""
+        return any(item.resource.startswith(prefix) and item.resource != path for item in self._replacements)
+
+    def listdir(self, path: str) -> list[tuple[str, bool]]:
+        prefix = f"{path}/" if path else ""
+        found: dict[str, bool] = {}
+        for item in self._replacements:
+            if item.resource.startswith(prefix):
+                name, slash, _ = item.resource[len(prefix):].partition("/")
+                found[name] = found.get(name, False) or bool(slash)
+        return sorted(found.items())
+
+
+@dataclass
+class _Replacement:
+    resource: str
+    file: Path
+    owner: Any
+
+
 @dataclass(frozen=True)
 class LayerInfo:
     name: str
@@ -347,10 +379,14 @@ class LayerInfo:
 
 
 @dataclass
-class _Replacement:
-    resource: str
-    file: Path
+class _Transform:
+    priority: int
+    id: int
+    pattern: str
+    fn: Callable[..., Any]
     owner: Any
+    max_size: int | None  # None: the filesystem-wide `max_transform_size`
+    view: bool            # `fn` takes a read-only memoryview instead of bytes
 
 
 class Resolution:
@@ -439,17 +475,19 @@ class LayeredFS:
     def __init__(self, base=None, *, max_transform_size: int = _bytecache.DEFAULT_MAX_TRANSFORM_SIZE,
                  cache_size: int = _bytecache.DEFAULT_CACHE_SIZE) -> None:
         self.max_transform_size = max_transform_size
+        self._cache_size = cache_size
         self.cache = _bytecache.ByteCache(max(cache_size, max_transform_size))
         self.generation = 0
         self.activate: Callable[[Any], Any] = lambda owner: contextlib.nullcontext()
         self._layers: list[Layer] = []
         self._replacements: list[_Replacement] = []
-        self._transforms: list[tuple[int, int, str, Callable[[str, bytes], bytes], Any]] = []
+        self._replacement_dirs = _ReplacementDirs(self._replacements)
+        self._transforms: list[_Transform] = []
         self._serial = 0
         self._transform_sequence = 0
         self._checked: set[str] = set()
         self._warned: set[tuple] = set()
-        self._skip_logged: set[str] = set()
+        self._skip_logged: set[tuple[str, int]] = set()
         self.base = base
 
     @property
@@ -468,10 +506,16 @@ class LayeredFS:
             self.max_transform_size = max(0, int(max_transform_size))
             self._skip_logged.clear()
         if cache_size is not None:
-            self.cache.set_limit(max(0, int(cache_size)))
-        if self.cache.limit < self.max_transform_size:
-            self.cache.set_limit(self.max_transform_size)
+            self._cache_size = max(0, int(cache_size))
+        self._fit_cache()
         self.invalidate()
+
+    def _fit_cache(self) -> None:
+        """The cache bound is the requested size, but never below the largest
+        resource a transform may produce (it would be recomputed on every read)."""
+        largest = max([self.max_transform_size] + [item.max_size for item in self._transforms
+                                                   if item.max_size is not None])
+        self.cache.set_limit(max(self._cache_size, largest))
 
     def invalidate(self) -> None:
         self.generation += 1
@@ -564,36 +608,69 @@ class LayeredFS:
 
     # -- transforms ---------------------------------------------------------
 
-    def add_transform(self, pattern: str, fn: Callable[[str, bytes], bytes], *, priority: int = 0,
-                      owner: Any = None) -> Callable[[], None]:
+    def add_transform(self, pattern: str, fn: Callable[..., bytes], *, priority: int = 0, owner: Any = None,
+                      max_size: int | None = None, view: bool = False) -> Callable[[], None]:
         """Chain `fn(path, data) -> bytes` for paths matching the `fnmatch`
-        glob `pattern`: higher priority first, then registration order."""
+        glob `pattern`: higher priority first, then registration order.
+        `max_size` (bytes) overrides `max_transform_size` for this transform;
+        `view=True` hands `fn` a read-only `memoryview` instead of `bytes`."""
         self._transform_sequence += 1
         entry_id = self._transform_sequence
-        item = (priority, entry_id, pattern, fn, owner)
-        index = next((i for i, other in enumerate(self._transforms) if other[0] < priority), len(self._transforms))
+        item = _Transform(priority, entry_id, pattern, fn, owner, None if max_size is None else max(0, int(max_size)),
+                          bool(view))
+        index = next((i for i, other in enumerate(self._transforms) if other.priority < priority),
+                     len(self._transforms))
         self._transforms.insert(index, item)
+        self._fit_cache()
         self.invalidate()
 
         def remove() -> None:
             before = len(self._transforms)
-            self._transforms = [other for other in self._transforms if other[1] != entry_id]
+            self._transforms = [other for other in self._transforms if other.id != entry_id]
             if len(self._transforms) != before:
+                self._fit_cache()
                 self.invalidate()
 
         return remove
 
-    def transforms_for(self, path: str) -> list[tuple[Callable[[str, bytes], bytes], Any]]:
-        return [(item[3], item[4]) for item in self._transforms if fnmatch.fnmatchcase(path, item[2])]
+    def matching(self, path: str) -> list[_Transform]:
+        return [item for item in self._transforms if fnmatch.fnmatchcase(path, item.pattern)]
+
+    def transforms_for(self, path: str) -> list[tuple[Callable[..., bytes], Any]]:
+        return [(item.fn, item.owner) for item in self.matching(path)]
 
     def transform_patterns(self) -> list[str]:
-        return [item[2] for item in self._transforms]
+        return [item.pattern for item in self._transforms]
 
-    def apply_transforms(self, path: str, data: bytes) -> bytes:
-        for fn, owner in self.transforms_for(path):
+    def limit_of(self, item: _Transform) -> int:
+        """The largest resource `item` is applied to."""
+        return self.max_transform_size if item.max_size is None else item.max_size
+
+    def eligible(self, path: str, size: int, matching: list[_Transform] | None = None) -> bool:
+        """Whether any transform matching `path` takes a resource of `size`
+        bytes; each one that does not is reported once (`skip_transform`)."""
+        found = False
+        for item in self.matching(path) if matching is None else matching:
+            if size > self.limit_of(item):
+                self.skip_transform(item, path, size)
+            else:
+                found = True
+        return found
+
+    def apply_transforms(self, path: str, data: bytes | memoryview) -> bytes:
+        """Run the chain over `data`. A transform whose size limit is below
+        the current size is skipped (and reported); a `view` transform sees a
+        memoryview, so the original is not copied for it; the other kinds get
+        `bytes`."""
+        for item in self.matching(path):
+            if len(data) > self.limit_of(item):
+                self.skip_transform(item, path, len(data))
+                continue
+            owner = item.owner
+            argument = memoryview(data).toreadonly() if item.view else bytes(data)
             with self.activate(owner):
                 try:
-                    result = fn(path, data)
+                    result = item.fn(path, argument)
                 except Exception:
                     _log.exception("Resource transform from mod %s failed on %s; skipped",
                                    getattr(owner, "id", "<unowned>"), path)
@@ -602,14 +679,20 @@ class LayeredFS:
                 _log.error("Resource transform for %s returned %s, not bytes; skipped", path, type(result).__name__)
                 continue
             data = bytes(result)
-        return data
+        return data if isinstance(data, bytes) else bytes(data)
 
-    def skip_transforms(self, path: str, size: int) -> None:
-        if path not in self._skip_logged:
-            self._skip_logged.add(path)
-            _log.warning("Not applying resource transforms to %s: %d bytes is over the %d byte limit "
-                         "(raise it with heaps.configure(max_transform_size=...)); the game gets the "
-                         "unmodified resource", path, size, self.max_transform_size)
+    def skip_transform(self, item: _Transform, path: str, size: int) -> None:
+        key = (path, item.id)
+        if key in self._skip_logged:
+            return
+        self._skip_logged.add(key)
+        owner = getattr(item.owner, "id", None) or "<unowned>"
+        limit = self.limit_of(item)
+        setting = (f"its max_size={limit}" if item.max_size is not None
+                   else f"max_transform_size={limit}")
+        _log.warning("Not applying resource transform %r from mod %s to %s: %d bytes is over %s "
+                     "(raise it with heaps.configure(max_transform_size=...) or heaps.transform(..., max_size=...)); "
+                     "the game gets the resource without it", item.pattern, owner, path, size, setting)
 
     # -- resolution (the one place precedence lives) -------------------------
 
@@ -626,7 +709,7 @@ class LayeredFS:
         if path not in self._checked and len(self._layers) > 1:
             self._checked.add(path)
             self._check_collisions(path)
-        directories: list[Layer] = []
+        directories: list[Layer] = [self._replacement_dirs] if self._replacement_dirs.holds(path) else []
         for layer in self._layers:
             found = layer.stat(path)
             if found is None:
@@ -682,7 +765,7 @@ class LayeredFS:
         path = source.path
         if not transform:
             return VIEW
-        transforms = self.transforms_for(path)
+        transforms = self.matching(path)
         token = source.token
         key = (path, token)
         if token is not None:
@@ -690,8 +773,7 @@ class LayeredFS:
             if hit is not None:
                 return hit
         size = source.size
-        if transforms and size > self.max_transform_size:
-            self.skip_transforms(path, size)
+        if transforms and not self.eligible(path, size, transforms):
             transforms = []
         if not transforms:
             if source.in_memory:
@@ -700,7 +782,7 @@ class LayeredFS:
                 return DISK
             data = source.view()
         else:
-            data = self.apply_transforms(path, bytes(source.view()))
+            data = self.apply_transforms(path, source.view())
         if token is not None:
             self.cache.put(key, data)
         return data
@@ -751,11 +833,8 @@ class LayeredFS:
             raise IsADirectoryError(path)
         if isinstance(found, BaseSource):
             data = found.read()
-            if transform and (transforms := self.transforms_for(found.path)):
-                if len(data) > self.max_transform_size:
-                    self.skip_transforms(found.path, len(data))
-                elif transforms:
-                    data = self.apply_transforms(found.path, data)
+            if transform and self.eligible(found.path, len(data)):
+                data = self.apply_transforms(found.path, data)
             return data
         data = self.produce(found, transform=transform)
         return found.read() if data is DISK or data is VIEW else data

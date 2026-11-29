@@ -223,7 +223,7 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(self.fs.read("big.txt"), b"B" * 300)
         self.assertEqual(self.fs.read("small.txt"), b"sX")
         self.assertEqual(self.fs.read("loosebig.txt"), b"L" * 400)
-        skipped = [text for text in records if "Not applying resource transforms" in text]
+        skipped = [text for text in records if "Not applying resource transform" in text]
         self.assertEqual(len(skipped), 2, skipped)
         # a loose file over the cache bound (no transform) is read from disk in ranges
         plain = layers.LayeredFS()
@@ -232,6 +232,84 @@ class LayerTests(unittest.TestCase):
         source = plain.entry("loosebig.txt")
         self.assertIs(plain.produce(source), layers.DISK)
         self.assertEqual(source.read_range(398, 10), b"LL")
+
+    def test_per_transform_max_size_and_skip_warning(self):
+        records = self.warnings()
+        self.fs.configure(max_transform_size=100, cache_size=100)
+        self.fs.mount_pak(make_pak(self.dir, "m.pak", {"big.bin": b"B" * 300, "small.bin": b"s"}), name="m")
+        owner = Owner("modX")
+        self.fs.add_transform("*.bin", lambda path, data: data + b"1", owner=owner)
+        self.fs.add_transform("big.bin", lambda path, data: data + b"2", owner=owner, max_size=400)
+        # the default-limit transform is skipped, the explicit one applies
+        self.assertEqual(self.fs.read("big.bin"), b"B" * 300 + b"2")
+        self.assertEqual(self.fs.read("big.bin"), b"B" * 300 + b"2")
+        self.assertEqual(self.fs.read("small.bin"), b"s1")
+        skipped = [text for text in records if "Not applying resource transform" in text]
+        self.assertEqual(len(skipped), 1, skipped)  # once per path and transform, not per read
+        for part in ("modX", "big.bin", "300 bytes", "max_transform_size=100", "'*.bin'"):
+            self.assertIn(part, skipped[0])
+        # an explicit max_size raises the cache floor: the big result is cached, not recomputed
+        calls = []
+        self.fs.add_transform("big.bin", lambda path, data: calls.append(1) or data, max_size=400)
+        for _ in range(3):
+            self.fs.produce(self.fs.entry("big.bin"))
+        self.assertEqual(len(calls), 1)
+        # a transform over its own limit names that setting
+        records.clear()
+        self.fs.add_transform("small.bin", lambda path, data: data, max_size=0, owner=owner)
+        self.assertEqual(self.fs.read("small.bin"), b"s1")
+        self.assertTrue(any("max_size=0" in text and "small.bin" in text for text in records), records)
+
+    def test_chain_checks_the_limit_against_the_current_size(self):
+        self.fs.configure(max_transform_size=10)
+        self.fs.add_transform("a.txt", lambda path, data: data * 5, max_size=10)   # 6 -> 30 bytes
+        self.fs.add_transform("a.txt", lambda path, data: data + b"!")             # now over 10: skipped
+        self.fs.mount_pak(make_pak(self.dir, "m.pak", {"a.txt": b"abcdef"}), name="m")
+        self.assertEqual(self.fs.read("a.txt"), b"abcdef" * 5)
+
+    def test_view_transforms_get_a_readonly_memoryview(self):
+        seen = []
+
+        def peek(path, data):
+            seen.append(type(data))
+            self.assertTrue(data.readonly)
+            return bytes(data[:3]) + b"|"
+
+        self.fs.mount_pak(make_pak(self.dir, "m.pak", {"p.bin": b"abcdef"}), name="m")
+        self.fs.add_transform("p.bin", peek, view=True)
+        self.fs.add_transform("p.bin", lambda path, data: seen.append(type(data)) or data + b"?")
+        self.assertEqual(self.fs.read("p.bin"), b"abc|?")
+        self.assertEqual(seen, [memoryview, bytes])
+        # a view transform may return its own view; the result is still plain bytes
+        self.fs.add_transform("p.bin", lambda path, data: data, view=True, priority=9)
+        self.assertEqual(self.fs.read("p.bin"), b"abc|?")
+        self.assertIs(type(self.fs.read("p.bin")), bytes)
+
+    def test_replacements_appear_in_listings(self):
+        source = self.dir / "r.txt"
+        source.write_bytes(b"replacement")
+        remove_new = self.fs.replace("d/new.txt", source)
+        remove_existing = self.fs.replace("a.txt", source)
+        remove_nested = self.fs.replace("fresh/sub/n.txt", source)
+        self.assertEqual(self.fs.list("d"), ["d/g.txt", "d/new.txt", "d/shared.txt"])
+        self.assertEqual(self.fs.list(), ["a.txt", "d", "fresh"])  # a.txt once
+        self.assertEqual(self.fs.list("fresh"), ["fresh/sub"])
+        self.assertEqual(self.fs.list("fresh/sub"), ["fresh/sub/n.txt"])
+        self.assertTrue(self.fs.is_dir("fresh/sub") and self.fs.exists("d/new.txt"))
+        self.assertEqual(self.fs.read("d/new.txt"), b"replacement")
+        self.assertEqual(self.fs.read("a.txt"), b"replacement")
+        self.assertEqual(self.fs.paths("d/*"), ["d/g.txt", "d/new.txt", "d/shared.txt"])
+        # a replacement beats a layer file in the same directory without duplicating it
+        self.fs.mount_pak(make_pak(self.dir, "m.pak", {"d/new.txt": b"pak"}), name="m")
+        self.assertEqual(self.fs.list("d"), ["d/g.txt", "d/new.txt", "d/shared.txt"])
+        self.assertEqual(self.fs.read("d/new.txt"), b"replacement")
+        remove_new()
+        self.assertEqual(self.fs.read("d/new.txt"), b"pak")
+        remove_existing()
+        remove_nested()
+        self.assertEqual(self.fs.list(), ["a.txt", "d"])
+        self.assertFalse(self.fs.exists("fresh"))
+        self.assertFalse(self.fs.exists("fresh/sub/n.txt"))
 
     def test_pak_base_and_dict_base(self):
         base = pak.PakFile()

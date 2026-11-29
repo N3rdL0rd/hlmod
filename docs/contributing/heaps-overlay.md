@@ -26,7 +26,7 @@ When a loose file, a `heaps.replace` file or a transform changes a resource, the
 | `getSign()` | computed from the final bytes (first four bytes, little-endian) |
 | `load(cb)` | calls `cb` |
 | `name`, `path`, `directory`, `extension`, `isAvailable`, `isDirectory` | answered by the entry itself |
-| `iterator()` on a directory | the original's children plus loose-only files and subdirectories, each name once |
+| `iterator()` on a directory | the original's children plus layer files, `heaps.replace` paths and their subdirectories, each name once |
 | `watch`, `loadBitmap` | forwarded to the wrapped original entry |
 
 A resource nothing touches is not wrapped: `get` hands the game's own entry through.

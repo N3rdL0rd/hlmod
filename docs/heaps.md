@@ -26,9 +26,11 @@ Everything the overlay serves for a changed resource comes from bytes it holds i
 heaps.configure(max_transform_size=32 * 2**20, cache_size=128 * 2**20)   # the defaults
 ```
 
-* **Transforms are eager, up to `max_transform_size`.** The whole original is read, rewritten and cached. A resource over the limit (a long music Ogg that a broad `sfx/*` or `*` pattern happens to match) is **not** transformed: the game gets the untouched original and `heaps` logs once, `Not applying resource transforms to <path>: <n> bytes is over the <limit> byte limit`.
-* **Loose files and `heaps.replace` files are always served**, whatever their size. A transform that matches one over the limit is skipped with the same log line.
-* **The cache is bounded** (`cache_size`, least-recently-used, never smaller than `max_transform_size`). A loose file bigger than the cache is not held in memory; it is read from disk on demand.
+* **Transforms are eager, up to a size limit.** The whole original is read, rewritten and cached. The limit is `max_transform_size` unless the transform sets its own `max_size`. A resource over a transform's limit (a long music Ogg that a broad `sfx/*` or `*` pattern happens to match) is **not** transformed by it: the game gets the resource without that transform and `heaps` logs once per resource and transform, `Not applying resource transform '<pattern>' from mod <id> to <path>: <n> bytes is over max_transform_size=<limit>`, or `its max_size=<limit>` for a transform with an override. Other transforms on the same resource still run; limits are checked against the size each transform would receive.
+* **Loose files and `heaps.replace` files are always served**, whatever their size. A transform that matches one over its limit is skipped with the same log line.
+* **`max_size` transforms large resources on purpose.** `heaps.transform(pattern, fn, max_size=300 * 2**20)` applies `fn` to resources up to that size. While `fn` runs, the source and the result are both in memory, and the result then stays in the cache, so a resource of *n* bytes costs about 2*n* bytes of RAM. `cache_size` is raised to at least the largest `max_size`, otherwise a result over the bound would be recomputed on every read.
+* **`view=True` avoids copying the source.** `fn` receives a read-only `memoryview` instead of `bytes`. For a resource served from a mounted pak this is the memory-mapped archive itself, so a transform that only reads it and builds a new `bytes` (a patch of a few ranges, a hash) holds the source once, not twice. The view is valid only during the call. Resources from loose files and from the game's own filesystem are read into memory in either case. A transform still returns whole `bytes`, so the result is always held in memory.
+* **The cache is bounded** (`cache_size`, least-recently-used, never smaller than `max_transform_size` or the largest `max_size`). A loose file bigger than the cache is not held in memory; it is read from disk on demand.
 * Untouched resources are never read by the overlay.
 
 The cache is cleared when a transform is added or removed (and when `heaps.cdb` patches change); call `heaps.invalidate_cache()` if your transform's output depends on something else that changed. A loose file edited on disk is noticed by its modification time the next time the game loads it.
@@ -40,6 +42,8 @@ heaps.replace("sfx/weapon/hit.wav", Path(__file__).parent / "my_hit.ogg")
 ```
 
 Serves one file for one game path, with no directory layout needed and no size limit. It wins over every layer (loose directories and paks), first registration first; the registration is removed when the mod unloads. `dcmod.assets.replace` is this call.
+
+A replaced path shows in the listing of its directory (`FileEntry.iterator`, `Loader.dir`, `heaps.fs.list`): a new path is added, a path the game already has stays listed once. Directories that exist only because of a replaced path (`rep/sub/x.bin` creates `rep` and `rep/sub`) exist and list too. Removing the registration, or unloading the mod, removes the path and such directories from listings.
 
 ## Ordering and precedence
 
@@ -69,7 +73,7 @@ reg = heaps.add_pak(Path(__file__).parent / "assets.pak", priority=10, name="mym
 * A path in two layers with different content logs **one** warning naming both layers (and their mods); a lower copy with the same size and Adler-32 as the winner is silent. Layers are named `<mod id>:<file>` unless you pass `name=`.
 * **`data.cdb`**: a pak that contains `data.cdb` replaces the game's file wholesale (that is how pak layering works) and logs a warning recommending `heaps.cdb` / `dcmod.data` patches, which merge across mods. Those patches still apply on top of a layered `data.cdb`: they are transforms.
 * **Unmount**: closing the `Registration`, or unloading the owning mod (also a hot reload), removes the layer, drops every cached resource and closes the `mmap`. The game then sees the layers below again. Resources the game already *loaded* (decoded images, sounds) stay loaded - hlmod cannot recall them - and an entry object the game still holds for an unmounted layer raises "file not found" on its next read. Reloading the mod mounts the layer again (and the next read sees a rebuilt archive). Note that a mounted pak is memory-mapped, so on Windows it cannot be replaced while mounted (`PakFile.write` reports it; close the registration first).
-* Limits: the archive is indexed once when mounted (path -> entry), so changes to the file afterwards are not seen until it is remounted; `replace()` paths are not listed in directories; a pak that holds a file where a higher layer holds a directory of the same name loses to the directory.
+* Limits: the archive is indexed once when mounted (path -> entry), so changes to the file afterwards are not seen until it is remounted; a pak that holds a file where a higher layer holds a directory of the same name loses to the directory.
 
 ### The Python view: `heaps.fs`
 
@@ -101,8 +105,9 @@ overlay or pak layer file that replaced it) and returns the bytes it should see.
 match by `fnmatch` glob, chain by priority then registration order, and are
 removed when their mod unloads. Every access path sees the rewrite (`getBytes`,
 `getText`, the entry's `open`/`read` stream, `readBytes`), computed once and
-cached; resources over `max_transform_size` are left alone (see
-[Large resources](#large-resources-what-is-eager-and-what-is-left-alone)). A
+cached; a transform skips resources over its size limit (see
+[Large resources](#large-resources-what-is-eager-and-what-is-left-alone) for
+`max_size=` and `view=True`). A
 transform that raises is logged and skipped.
 
 ## CastleDB: `heaps.cdb`

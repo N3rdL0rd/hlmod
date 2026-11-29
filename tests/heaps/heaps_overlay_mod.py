@@ -20,6 +20,13 @@ MOD_INFO = {"id": "heaps_overlay_test", "dependencies": ["heaps"]}
 frames = []
 scheduled = []
 warnings = []
+view_types = []
+_replace_registrations = {}
+
+
+def _viewed(path, data):
+    view_types.append(type(data))
+    return bytes(data).upper()
 
 
 class _Capture(logging.Handler):
@@ -34,7 +41,12 @@ def initialize() -> None:
     # `big.txt` (300 bytes) and `bigloose.txt` (400) are over the transform
     # limit, `bigloose.txt` is also over the cache bound (streamed from disk).
     heaps.configure(max_transform_size=250, cache_size=350)
-    heaps.replace("replaced.txt", Path(__file__).parent / "replace_src" / "replacement.txt")
+    _replace_registrations["existing"] = heaps.replace(
+        "replaced.txt", Path(__file__).parent / "replace_src" / "replacement.txt")
+    _replace_registrations["new"] = heaps.replace(
+        "dir/replaced_new.txt", Path(__file__).parent / "replace_src" / "replacement.txt")
+    _replace_registrations["nested"] = heaps.replace(
+        "rep/sub/nested.txt", Path(__file__).parent / "replace_src" / "replacement.txt")
 
     heaps.events.frame.subscribe(lambda: frames.append(1))
     scheduler.after(2, lambda: scheduled.append("two"), frames=True)
@@ -45,6 +57,8 @@ def initialize() -> None:
     heaps.transform("dir/base.txt", lambda path, data: data + b"!")
     heaps.transform("big.txt", lambda path, data: data + b"X")
     heaps.transform("bigloose.txt", lambda path, data: data + b"X")
+    heaps.transform("big2.txt", lambda path, data: data + b"X")  # over the limit: skipped, warned
+    heaps.transform("big2.txt", lambda path, data: data + b"Y", max_size=400)  # explicit: applied
 
     cdb.add("item", {"id": "Gamma", "name": "Gamma"})
     cdb.modify("item", "Alpha", name="Alpha Prime")
@@ -142,16 +156,27 @@ def _check_streams() -> None:
 
 def _check_listing() -> None:
     listing, exists, is_dir = _fx("listDir"), _fx("existsPath"), _fx("isDirectory")
-    # A base directory plus a loose-only file, with the overriding file once.
-    assert hlmod.call(listing, ("dir",)) == "dir/base.txt,dir/loose.txt,dir/shadow.txt"
+    # A base directory plus a loose-only file and a replaced new file, with the overriding file once.
+    assert hlmod.call(listing, ("dir",)) == "dir/base.txt,dir/loose.txt,dir/replaced_new.txt,dir/shadow.txt"
     # A directory that exists only as loose files.
     assert hlmod.call(listing, ("only",)) == "only/loose_only.txt"
+    # Directories that exist only through `heaps.replace`.
+    assert hlmod.call(listing, ("rep",)) == "rep/sub/"
+    assert hlmod.call(listing, ("rep/sub",)) == "rep/sub/nested.txt"
+    # `replaced.txt` replaces a game file: listed once, not twice.
     assert hlmod.call(_fx("listRoot"), ()) == ",".join(sorted([
-        "big.txt", "bigloose.txt", "credits.txt", "data.cdb", "dir/", "only/", "pk/", "stream.bin", "title.txt",
-        "untouched.txt", "replaced.txt", "layer.txt"]))
-    for path in ("dir/loose.txt", "only", "only/loose_only.txt", "untouched.txt", "dir", "stream.bin"):
+        "big.txt", "big2.txt", "bigloose.txt", "credits.txt", "data.cdb", "dir/", "only/", "pk/", "rep/",
+        "stream.bin", "title.txt", "untouched.txt", "replaced.txt", "layer.txt"]))
+    for path in ("dir/loose.txt", "only", "only/loose_only.txt", "untouched.txt", "dir", "stream.bin",
+                 "dir/replaced_new.txt", "rep", "rep/sub", "rep/sub/nested.txt", "replaced.txt"):
         assert hlmod.call(exists, (path,)) is True, path
+    assert hlmod.call(_fx("loadPath"), ("dir/replaced_new.txt",)) == "Replacement Via Heaps"
+    assert hlmod.call(_fx("loadPath"), ("rep/sub/nested.txt",)) == "Replacement Via Heaps"
+    assert hlmod.call(_fx("loadPath"), ("replaced.txt",)) == "Replacement Via Heaps"
+    assert hlmod.call(is_dir, ("rep",)) is True and hlmod.call(is_dir, ("rep/sub",)) is True
+    assert hlmod.call(is_dir, ("dir/replaced_new.txt",)) is False
     assert hlmod.call(exists, ("missing.txt",)) is False
+    assert hlmod.call(exists, ("rep/missing.txt",)) is False
     assert hlmod.call(is_dir, ("only",)) is True
     assert hlmod.call(is_dir, ("dir",)) is True
     assert hlmod.call(is_dir, ("title.txt",)) is False
@@ -181,10 +206,15 @@ def _check_large() -> None:
     assert hlmod.call(load, ("bigloose.txt",)) == "L" * 400
     # ...here from disk ranges, since it is also bigger than the cache.
     assert hlmod.call(stream_read, ("bigloose.txt", 5, 4)) == _stream_expected(b"L" * 400, 5, 4)
-    skipped = [text for text in warnings if "Not applying resource transforms" in text]
-    assert any("big.txt" in text and "300 bytes" in text for text in skipped), warnings
+    # Two transforms on one big resource: the default one is skipped, the one with `max_size` applies.
+    assert hlmod.call(load, ("big2.txt",)) == "B" * 300 + "Y"
+    assert hlmod.call(stream_read, ("big2.txt", 1, 3)) == _stream_expected(b"B" * 300 + b"Y", 1, 3)
+    skipped = [text for text in warnings if "Not applying resource transform" in text]
+    assert any("big.txt" in text and "300 bytes" in text and "heaps_overlay_test" in text
+               and "max_transform_size=250" in text for text in skipped), warnings
     assert any("bigloose.txt" in text and "400 bytes" in text for text in skipped), warnings
-    assert len(skipped) == 2, skipped  # once per resource, not once per read
+    assert any("big2.txt" in text and "'big2.txt'" in text for text in skipped), warnings
+    assert len(skipped) == 3, skipped  # once per resource and transform, not once per read
     print("HEAPS_LARGE_OK", flush=True)
 
 
@@ -205,8 +235,24 @@ def _check_random_access() -> None:
     assert hlmod.call(size, ("credits.txt",)) == len(credits)
     assert hlmod.call(size, ("stream.bin",)) == 256
     assert hlmod.call(size, ("bigloose.txt",)) == 400
-    assert hlmod.call(_fx("dirOf"), ("dir",)) == "dir/base.txt,dir/loose.txt,dir/shadow.txt"
+    assert hlmod.call(_fx("dirOf"), ("dir",)) == "dir/base.txt,dir/loose.txt,dir/replaced_new.txt,dir/shadow.txt"
+    assert hlmod.call(_fx("dirOf"), ("rep",)) == "rep/sub"
     print("HEAPS_READBYTES_OK", flush=True)
+
+
+def _check_replace_removal() -> None:
+    """Closing a `heaps.replace` registration removes it from listings: the new
+    files and the directory that only they made; the replaced base file stays."""
+    for registration in _replace_registrations.values():
+        registration.close()
+    listing, exists = _fx("listDir"), _fx("existsPath")
+    assert hlmod.call(listing, ("dir",)) == "dir/base.txt,dir/loose.txt,dir/shadow.txt"
+    assert hlmod.call(exists, ("dir/replaced_new.txt",)) is False
+    assert hlmod.call(exists, ("rep",)) is False and hlmod.call(exists, ("rep/sub/nested.txt",)) is False
+    assert "rep/" not in hlmod.call(_fx("listRoot"), ()).split(",")
+    assert "replaced.txt" in hlmod.call(_fx("listRoot"), ()).split(",")
+    assert hlmod.call(_fx("loadPath"), ("replaced.txt",)) == "Base Replaced"
+    print("HEAPS_REPLACE_REMOVAL_OK", flush=True)
 
 
 _layer_registrations = {}
@@ -222,7 +268,8 @@ def _mount_layers() -> None:
     root = Path(mkdtemp(prefix="hlmod-layers-"))
     first = heaps.pak.PakFile()
     for path, data in {"layer.txt": b"Pak A Layer", "pk/shared.txt": b"A shared", "pk/a.txt": b"A only",
-                       "pk/blob.bin": _BLOB, "pk/sub/deep.txt": b"Deep", "pk/xform.txt": b"pak xform"}.items():
+                       "pk/blob.bin": _BLOB, "pk/sub/deep.txt": b"Deep", "pk/xform.txt": b"pak xform",
+                       "pk/viewed.txt": b"view me"}.items():
         first.add(path, data)
     first.write(root / "a.pak")
     second = heaps.pak.PakFile()
@@ -239,6 +286,7 @@ def _mount_layers() -> None:
     _layer_registrations["b"] = heaps.add_pak(root / "b.pak", priority=10, name="pakb")
     _layer_registrations["root"] = root
     heaps.transform("pk/xform.txt", lambda path, data: data + b"!")
+    heaps.transform("pk/viewed.txt", _viewed, view=True)
     try:
         heaps.add_pak(root / "missing.pak")
     except FileNotFoundError:
@@ -268,7 +316,9 @@ def _check_layers(load) -> None:
     assert hlmod.call(input_read, ("pk/blob.bin", 3, 5)) == _BLOB[3:8].hex()
     assert hlmod.call(stream_read, ("pk/xform.txt", 2, 3)) == _stream_expected(b"pak xform!", 2, 3)
     assert hlmod.call(_fx("listDir"), ("pk",)) == ("pk/a.txt,pk/b.txt,pk/blob.bin,pk/loose.txt,pk/shared.txt,"
-                                                   "pk/sub/,pk/xform.txt")
+                                                   "pk/sub/,pk/viewed.txt,pk/xform.txt")
+    assert hlmod.call(load, ("pk/viewed.txt",)) == "VIEW ME"
+    assert view_types and set(view_types) == {memoryview}, view_types  # the transform saw a view, not a copy
     assert hlmod.call(_fx("listDir"), ("pk/sub",)) == "pk/sub/deep.txt"
     exists, is_dir = _fx("existsPath"), _fx("isDirectory")
     assert hlmod.call(exists, ("pk/sub/deep.txt",)) is True
@@ -323,4 +373,5 @@ def _check_layers(load) -> None:
     _layer_registrations["a"] = heaps.add_pak(_layer_registrations["root"] / "a.pak", name="paka")
     assert hlmod.call(load, ("layer.txt",)) == "Pak A Layer"
     _layer_registrations["a"].close()
+    _check_replace_removal()
     print("HEAPS_LAYERS_OK", flush=True)

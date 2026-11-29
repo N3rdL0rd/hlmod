@@ -25,7 +25,7 @@ game's `FileEntry` offers - `getBytes`/`getText`, the entry's own
 `hxd.res.Image.getSize` use), `readBytes`/`size` where the game's Heaps has
 them, `getSign` - from one cached copy of the final bytes, and loose files
 and directories show up in `FileEntry.iterator`, `exists`, `getRoot` and
-`dir`. See `docs/heaps.md` for what Dead Cells really calls.
+`dir`, and so do `replace()`d paths. See `docs/heaps.md` for what Dead Cells really calls.
 """
 
 import logging
@@ -39,7 +39,7 @@ from modcore._lifecycle import _activate
 
 from . import cdb, events, layers, pak
 
-MOD_INFO = {"id": "heaps", "version": "0.4.0", "dependencies": ["modcore>=0.2"]}
+MOD_INFO = {"id": "heaps", "version": "0.5.0", "dependencies": ["modcore>=0.2"]}
 
 __all__ = ["add_overlay_dir", "add_pak", "cdb", "configure", "events", "fs", "invalidate_cache", "layers", "pak",
            "replace", "transform"]
@@ -67,9 +67,11 @@ def configure(*, max_transform_size: int | None = None, cache_size: int | None =
 
     `max_transform_size` (default 32 MiB): transforms are applied eagerly - the
     whole original in memory - only to resources up to this size; a bigger
-    one (a long music Ogg, say) is left alone with a one-time warning naming
-    it, and the game reads the original as before. A loose override file or a
-    pak entry is always served whatever its size; transforms just skip it.
+    one (a long music Ogg, say) is left alone by that transform with a
+    one-time warning naming the mod, the pattern and this setting, and the
+    game reads the original as before. `heaps.transform(..., max_size=...)`
+    overrides it for one transform. A loose override file or a pak entry is
+    always served whatever its size; transforms just skip it.
 
     `cache_size` (default 128 MiB): bound on the total bytes of rewritten
     resources kept for reuse. Never smaller than `max_transform_size`. A loose
@@ -154,16 +156,19 @@ def replace(resource: str, file: str | Path) -> Registration:
     `open`/`read`, `readBytes`). The file is read from disk as the game
     reads it (an edit shows up on the next load, no reload) and may be any
     size. First-registered wins, and beats every layer (loose directories
-    and paks). The replacement is read by path, but only layer files appear
-    in directory listings. The returned `Registration` removes it;
-    unloading the owning mod does so automatically."""
+    and paks). The resource also shows in the listing of its directory (a
+    new path is added, an existing one stays listed once) and a directory
+    that exists only through replacements exists for the game. The returned
+    `Registration` removes it, listing included; unloading the owning mod
+    does so automatically."""
     remove = None
     registration = Registration(lambda: remove())
     remove = fs.replace(resource, Path(file), owner=registration.owner)
     return registration
 
 
-def transform(pattern: str, fn: Callable[[str, bytes], bytes], *, priority: int = 0) -> Registration:
+def transform(pattern: str, fn: Callable[[str, bytes], bytes], *, priority: int = 0,
+              max_size: int | None = None, view: bool = False) -> Registration:
     """Rewrite resources as the game reads them: for every resource whose
     path matches the `fnmatch` glob `pattern` (`*` also matches `/`), `fn(path,
     data)` receives the bytes - the game's original, or a loose or pak layer
@@ -176,14 +181,31 @@ def transform(pattern: str, fn: Callable[[str, bytes], bytes], *, priority: int 
     mod does so automatically. Every way the game reads a matching resource
     - `getBytes()`, `getText()`, the entry's `open`/`read` stream,
     `readBytes` - sees the rewrite, computed once and cached (see
-    `configure` for the size limit above which a resource is left alone).
+    `configure` for the cache).
     A transform that raises is logged and skipped - the game still gets valid
     bytes.
+
+    Size: a resource bigger than `max_size` bytes is left alone by this
+    transform (default: `configure`'s `max_transform_size`, 32 MiB), with one
+    warning per resource naming the mod, the pattern and the setting. Pass a
+    larger `max_size` to transform big resources on purpose. While it runs,
+    the source and the result are both in memory (the result stays cached,
+    and `configure`'s `cache_size` is never below the largest `max_size`),
+    so a transform of a many-hundred-MiB resource costs that much RAM twice.
+
+    `view=True` makes `fn` receive a read-only `memoryview` of the source
+    instead of `bytes`: for a resource served from a mounted pak that is
+    the memory-mapped archive itself, so a transform that only reads (a
+    checksum, a patch of a few ranges built into a new `bytes`) does not
+    first copy the source. The view is valid only during the call; do not
+    keep it. Resources from loose files and from the game's own filesystem
+    are read into memory either way.
 
     `heaps.cdb` is built on this."""
     remove = None
     registration = Registration(lambda: remove())
-    remove = fs.add_transform(pattern, fn, priority=priority, owner=registration.owner)
+    remove = fs.add_transform(pattern, fn, priority=priority, owner=registration.owner, max_size=max_size,
+                              view=view)
     return registration
 
 
@@ -447,16 +469,14 @@ def _produce(entry):
     if hit is not None:
         return hit
     wrapped = entry._wrapped
-    transforms = fs.transforms_for(path)
+    transforms = fs.matching(path)
     if not transforms:
         return _FORWARD
     declared = _declared_size(wrapped)
-    if declared is not None and declared > fs.max_transform_size:
-        fs.skip_transforms(path, declared)
+    if declared is not None and not fs.eligible(path, declared, transforms):
         return _FORWARD
     data = _read_bytes(_call_method(wrapped, "getBytes"))
-    if len(data) > fs.max_transform_size:
-        fs.skip_transforms(path, len(data))
+    if not fs.eligible(path, len(data), transforms):
         return _FORWARD
     data = fs.apply_transforms(path, data)
     fs.cache.put(key, data)
