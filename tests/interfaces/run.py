@@ -44,7 +44,7 @@ def main() -> None:
                 raise SystemExit(f"Interface fixture exited with status {result.returncode}")
             for marker in (
                 "INTERFACE_FIXTURE_OK", "OVERRIDE_PATH_OK", "NEW_INTERFACE_METHOD_OK",
-                "SECOND_INSTANCE_OK", "EXCEPTION_PROPAGATION_OK", "INTERFACE_MOD_OK",
+                "SECOND_INSTANCE_OK", "EXCEPTION_PROPAGATION_OK", "REFERENCE_OVERRIDE_OK", "INTERFACE_MOD_OK",
             ):
                 if marker not in result.stdout:
                     raise SystemExit(f"Interface fixture did not reach {marker}")

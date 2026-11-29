@@ -37,9 +37,9 @@ dcmod's weapon id table, `predictable_stamp` value and hook names match the Stea
 
 Python-to-Haxe calls (`hlmod.call`, closures, methods, constructors) and Python callbacks take at most 64 arguments, counting a bound receiver; hooks support 64 as well. A call over the limit raises `ValueError` naming the function and the limit. `Struct` arguments are unsupported in dynamic calls.
 
-## Stack-backed references only live for the hooked call
+## Stack-backed references only live for the native call
 
-A hook receives a `hl.Ref<T>` parameter as an `HlRef` over the caller's stack slot (see [By-reference parameters](./mods-hooks-events.md#by-reference-parameters)). It is invalidated when the call ends and cannot be kept: store `.value`, not the reference. A replaced plain value passed to `call_next` is a temporary, so the original's writes to it do not reach the caller. Python subclass overrides of Haxe methods, `hlmod.call` results and field reads still cannot return a stack-backed reference (only heap `HlRef`s can escape).
+A hook, a Python subclass override or a Python callback receives a `hl.Ref<T>` parameter as an `HlRef` over the caller's stack slot (see [By-reference parameters](./mods-hooks-events.md#by-reference-parameters)). It is invalidated when the call ends and cannot be kept: store `.value`, not the reference. A replaced plain value passed to `call_next` is a temporary, so the original's writes to it do not reach the caller. A stack-backed reference is never returned to Python: a `hlmod.call` result or a field read that would be one raises `TypeError` (only heap `HlRef`s can escape); hook the caller, or have the Haxe side return the value.
 
 ## Uncaught Python errors inside the game
 

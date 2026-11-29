@@ -302,8 +302,17 @@ arrives as `None`.
 
 `register_hook` raises `UnhookableTarget`, naming the parameter and
 type, for a reference to something with no Python representation (a struct,
-`void`, ...). The Python-subclass override path (a Python class overriding a Haxe
-method) does not hand out stack references.
+`void`, ...).
+
+A Python subclass override of a Haxe method, and a Python callback, receive a
+`hl.Ref<T>` parameter the same way: an `HlRef` over the caller's variable with the
+same lifetime rules. Writes through it reach the caller; once the override
+returns or raises it is dead, and keeping it raises
+`RuntimeError: reference is no longer valid` on use. A reference never leaves
+Python as a result: a `hlmod.call` result, a field read or a variable read that
+would be a stack reference raises `TypeError` (the stack slot would dangle once
+its frame exits). Hook the caller, or have the Haxe side return the value, to
+work with it.
 
 ## Events: decoupled publish/subscribe
 

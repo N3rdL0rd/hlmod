@@ -141,7 +141,9 @@ These are the rules for values crossing between HL and Python. Every conversion 
   `int` or `float` (or `None`) in a native call. `Null<T>`/`?x:Int`
   parameters take plain values too. Hand-built `HlRef`s still work. A by-reference
   `hl.Ref<T>` parameter refuses a plain value with a `TypeError` naming the
-  function, parameter and expected type: pass an `HlRef` there.
+  function, parameter and expected type: pass an `HlRef` there. An override
+  receives such a parameter as a call-scoped `HlRef` over the caller's variable
+  (see [By-reference parameters](./mods-hooks-events.md#by-reference-parameters)).
 - `HlArray` is a live native-array proxy, not a copied Python list. Its indexing
   reads/writes native storage; `HlArray.create(type_index, values)` creates
   an array with an explicit element type. Plain lists are not implicitly cast to

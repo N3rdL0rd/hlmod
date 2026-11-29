@@ -108,7 +108,12 @@ def python_checks(context, choice, record, child):
     raises(TypeError, call, "floatRef", reference)
     raises(TypeError, HlRef.create, choice.type_index, 1)
     raises(TypeError, hlmod.ref_get, HlPtr(1, 14))
-    raises(TypeError, call, "unsafeRef")
+    try:
+        call("unsafeRef")
+    except TypeError as error:
+        assert "cannot be returned to Python" in str(error) and "hook the caller" in str(error), error
+    else:
+        raise AssertionError("a stack-backed reference escaped through a call result")
     native_bytes = call("makeBytes")
     assert isinstance(native_bytes, HlBytes)
     assert len(native_bytes) >= 4 and native_bytes.capacity >= 4

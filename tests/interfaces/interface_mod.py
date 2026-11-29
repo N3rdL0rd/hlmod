@@ -1,7 +1,7 @@
 MOD_INFO = {"id": "interface_fixture", "dependencies": []}
 
 import hlmod
-from stubs import NativeGreeter, PlainBase
+from stubs import NativeGreeter, PlainBase, RefBox
 
 
 def call(name, *args):
@@ -68,4 +68,73 @@ def initialize():
     raises(Exception, hlmod.call, call_through, (RaisingGreeter(), "x"))
     print("EXCEPTION_PROPAGATION_OK", flush=True)
 
+    check_reference_overrides()
     print("INTERFACE_MOD_OK", flush=True)
+
+
+def check_reference_overrides():
+    kept = []
+
+    class WritingBox(RefBox):
+        def bump(self, slot, by):
+            assert type(slot).__name__ == "HlRef", type(slot)
+            slot.value = slot.value + by * 10
+            return slot.value + 1
+
+    # A write through the reference reaches the Haxe caller's local variable.
+    assert call("callBump", WritingBox(), 3, 2) == 23 * 1000 + 24
+    assert call("callBump", WritingBox(), 3, 2) == 23 * 1000 + 24
+
+    class KeepingBox(RefBox):
+        def bump(self, slot, by):
+            kept.append(slot)
+            return 0
+
+    call("callBump", KeepingBox(), 1, 1)
+    # The reference is dead once the override returned.
+    try:
+        kept[0].value
+    except RuntimeError as error:
+        assert "no longer valid" in str(error), error
+    else:
+        raise AssertionError("stored stack reference stayed valid")
+    try:
+        kept[0].value = 5
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("stored stack reference accepted a write")
+
+    class RaisingBox(RefBox):
+        def bump(self, slot, by):
+            slot.value = 77
+            kept.append(slot)
+            raise ValueError("override failed")
+
+    # A Python exception reaches Haxe as a catchable exception, the earlier write
+    # is visible, and the reference is dead afterwards.
+    assert call("callBumpCatching", RaisingBox(), 1) == -77
+    try:
+        kept[-1].value
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("reference stayed valid after the override raised")
+
+    class NestingBox(RefBox):
+        def bump(self, slot, by):
+            if by > 0:
+                inner = call("callBump", NestingBox(), slot.value, by - 1)
+                slot.value = inner // 1000 + 100
+            return slot.value
+
+    # Re-entrant calls each receive their own reference; the outer one stays valid.
+    assert call("callBump", NestingBox(), 5, 1) == 105 * 1000 + 105
+
+    class EscapingBox(RefBox):
+        def bump(self, slot, by):
+            hlmod.call(hlmod.findex_for_name("$InterfaceFixture.callBump"), (RefBox(), 1, 1))
+            return slot.value
+
+    assert call("callBump", EscapingBox(), 9, 0) == 9 * 1000 + 9
+    print("REFERENCE_OVERRIDE_OK", flush=True)

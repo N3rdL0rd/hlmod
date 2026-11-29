@@ -25,7 +25,31 @@ class PlainBase {
     }
 }
 
+// A method with a by-reference parameter: the compiler passes the caller's
+// local variable by pointer, so a Python override receives a call-scoped HlRef.
+class RefBox {
+    public function new() {}
+    public function bump(slot: hl.Ref<Int>, by: Int): Int {
+        slot.set(slot.get() + by);
+        return slot.get();
+    }
+}
+
 class InterfaceFixture {
+    @:keep
+    static function callBump(box: RefBox, start: Int, by: Int): Int {
+        var local = start;
+        var returned = box.bump(local, by);
+        return local * 1000 + returned;
+    }
+
+    @:keep
+    static function callBumpCatching(box: RefBox, start: Int): Int {
+        var local = start;
+        try { box.bump(local, 1); } catch (e: Dynamic) { return -local; }
+        return local;
+    }
+
     @:keep
     static function callThrough(g: Greeter, name: String): String {
         return g.greet(name) + "/" + g.shout(name);
