@@ -141,7 +141,8 @@ correctly on insert and remove.
 ### Patch documents
 
 A *patch document* is a JSON-able dict, so you can hand-write it, ship it as a
-file, or generate it. Per sheet, applied in the order `remove`, `modify`, `edit`, `add`:
+file, or generate it. Per sheet, applied in the order `remove`, `modify`, `edit`, `add` (schema sections
+come first and last, see [Changing the schema](#changing-the-schema)):
 
 ```json
 {"item": {"add": [{"id": "MyPotion", "name": "My Potion"}],
@@ -172,9 +173,98 @@ file, or generate it. Per sheet, applied in the order `remove`, `modify`, `edit`
   scalar changes in `modify`, removed fields as `{"$remove": true}`, and changes
   inside nested objects and lists of objects (`strikeChain`, `props`...) as `edit`
   operations - lists are aligned by content so an inserted strike is one
-  `insert`, not a rewrite of every later strike. `A.apply(A.diff(B))` equals `B`
-  Column-structure
-  changes are not representable and are ignored.
+  `insert`, not a rewrite of every later strike. Column and sheet changes become
+  the schema sections below. `A.apply(A.diff(B))` equals `B`, apart from the order
+  of sheets and of lines in sheets without an id column.
+
+### Changing the schema
+
+A mod can add, remove, rename and retype columns and add or remove sheets. A new
+column is **optional** by default, so a line without a value for it is valid and
+code that does not know the column ignores the extra field in the JSON; the
+game's own readers keep working.
+
+```python
+cdb.add_column("weapon", "rarity", "3", default=1)            # "3" int, "4" float, "2" bool, "1" string
+cdb.add_column("weapon@strikeChain", "scale", "4", default=1.0)   # a column of a nested list
+cdb.add_column("item", "twin", "6:item")                      # reference to an item line
+cdb.add_column("item", "drops", "8", sub={"columns": [{"name": "id", "type": "1"}, {"name": "n", "type": "3"}]})
+cdb.rename_column("item", "note", "memo")
+cdb.retype_column("item", "kind", "5:Melee,Ranged,Magic")     # enum with an extra name: lossless
+cdb.remove_column("item", "legacy")
+cdb.add_sheet("quest", [{"name": "id", "type": "0", "opt": False}, {"name": "reward", "type": "6:item"}],
+              lines=[{"id": "q1", "reward": "Rapier"}])
+cdb.remove_sheet("quest")
+```
+
+The same operations exist as `Sheet.add_column`, `remove_column`, `rename_column`,
+`retype_column`, `move_column`, `edit_props`, `set_separators` and
+`CastleDB.add_sheet`, `remove_sheet` for `@cdb.patch()` functions. In a patch document
+they are these sections of a sheet (a sub-sheet is addressed as `sheet@column`):
+
+```json
+{"weapon": {"columns": [
+     {"op": "add", "name": "rarity", "type": "3", "default": 1},
+     {"op": "add", "name": "perks", "type": "8", "sub": {"columns": [{"name": "id", "type": "1"}]}, "at": 2},
+     {"op": "rename", "name": "old", "to": "new"},
+     {"op": "retype", "name": "kind", "type": "1"},
+     {"op": "retype", "name": "level", "type": "3", "convert": {"map": {"low": 1, "high": 3}, "default": 2}},
+     {"op": "remove", "name": "legacy"},
+     {"op": "move", "name": "rarity", "at": 0}],
+     "props": {"displayColumn": "id", "hasGroup": {"$remove": true}},
+     "separators": [0, 4]},
+ "quest": {"create": {"columns": [{"name": "id", "type": "0", "opt": false}], "props": {}},
+           "add": [{"id": "q1"}]},
+ "oldSheet": {"drop": true}}
+```
+
+* Order: sheets are created, then each sheet's `columns` and `props` apply, then its
+  `remove`, `modify`, `edit`, `add` and `separators`, then sheets are dropped. Lines in
+  `modify`/`edit`/`add` therefore use the new column names.
+* `add` takes `name`, `type` (a CastleDB type string: `"0"` id, `"1"` string, `"2"`
+  bool, `"3"` int, `"4"` float, `"5:A,B"` enum, `"6:sheet"` reference, `"8"` list,
+  `"10:A,B"` flags, `"17"` properties...), `opt` (default `true`), `default`
+  (written into every existing line, or nested item for a sub-sheet column, that has no value;
+  enum and flags defaults may be names), `at` (position, default last), `display`,
+  `kind`, and for a list or properties column `sub` (`{"columns": [...], "props": {...}}`,
+  the columns of its `sheet@column` sub-sheet). An id column (`"0"`) cannot be added to a sheet
+  that already has lines.
+* A column already present with the same type and `opt` is left as it is, so two mods adding
+  the same column compose. A different definition is an error; through `cdb.add_column`,
+  `cdb.add_sheet` and `cdb.apply_file` it is a logged warning instead and the first definition
+  stays.
+* `remove` also deletes the column's values and, for a list or properties column, its
+  sub-sheets. It is refused while a reference column elsewhere (`6:sheet`) points at the sheet
+  that the removed id column identifies, or at the removed sub-sheets; `"force": true` overrides.
+* `rename` rewrites the value in every line, renames the sub-sheets of a list or properties
+  column, and updates `displayColumn`/`displayIcon` and references to those sub-sheets.
+* `retype` converts existing values. `convert` is `"auto"` (the default) or omitted:
+  only conversions that cannot lose a value - int to float, int/float/bool to string, id,
+  string and file among each other, reference to string and back (every value must name a
+  line), enum to string and back (every value must be a name), enum to enum and flags to
+  flags when every value in use keeps its name, float to int when all values are whole. Any other
+  change is an error that suggests an explicit rule: `{"map": {old: new}, "default": value}`
+  (keys are the old value, or its JSON text for numbers; without `default`, an unmapped value is
+  an error) or `"drop"` (discard the values). `opt`, `display` and `kind` can change the same way
+  (`{"$remove": true}` drops `display`/`kind`). A list or properties column cannot change type.
+  Nothing changes unless every converted value is valid in the new type.
+* `props` merges into the sheet's `props` like `modify` (`{"$remove": true}` removes a key);
+  `separators` replaces the separator positions (one per `separatorTitles` entry). `create`
+  takes `columns` (as `add`, without `default` and `at`) and `props`; the sheet is appended and
+  its lines come from `add`. A sheet already present with the same columns and props is left
+  as it is. `drop` is `true` or `{"force": true}`: a sheet that another sheet's reference column
+  still points at is refused without `force`. Sub-sheets are created and removed with their column.
+* An `edit` `set` operation on a column the sheet does not have fails with a message that
+  names `add_column`; `"create": true` (and optionally `"type"`) adds the column first, as
+  `Sheet.set(..., create=True)` does:
+  `{"op": "set", "path": "rarity", "value": 3, "create": true}`.
+* Failing validation is atomic like the rest of a document: any error restores every sheet.
+
+Mods that change the same column are reported in the log: two different definitions of one
+column warn (first wins); a mod that removes a column another mod wrote values into warns once;
+a mod that sets or modifies a column an earlier mod removed fails or warns with the remover's
+name. Adding a column with a default, renaming or removing one is not counted as a competing
+write to every line.
 
 ### Paths and list operations
 

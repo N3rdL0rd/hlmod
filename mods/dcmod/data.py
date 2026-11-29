@@ -34,9 +34,10 @@ _log = logging.getLogger("dcmod.data")
 # `item.group` values of the weapon groups (Melee, Ranged, Shield).
 WEAPON_GROUPS = (4, 5, 6)
 
-__all__ = ["CastleDB", "CdbError", "CustomType", "Problem", "Sheet", "WEAPON_GROUPS", "CLASS_LITERALS", "add", "append", "apply_file",
-           "clone", "clone_weapon", "derive_partner_id", "edit", "insert", "links_of", "merge_list", "modify", "patch",
-           "plan_clone", "remove", "remove_at", "set", "unset"]
+__all__ = ["CastleDB", "CdbError", "CustomType", "Problem", "Sheet", "WEAPON_GROUPS", "CLASS_LITERALS", "add", "add_column",
+           "add_sheet", "append", "apply_file", "clone", "clone_weapon", "derive_partner_id", "edit", "insert", "links_of",
+           "merge_list", "modify", "patch", "plan_clone", "remove", "remove_at", "remove_column", "remove_sheet",
+           "rename_column", "retype_column", "set", "unset"]
 
 
 def patch(*, priority: int = 0):
@@ -53,14 +54,17 @@ def modify(sheet: str, key: Any, changes: dict[str, Any] | None = None, **fields
     return cdb.modify(sheet, key, changes, **fields)
 
 
-def set(sheet: str, key: Any, path: str, value: Any, *, priority: int = 0) -> Registration:
+def set(sheet: str, key: Any, path: str, value: Any, *, create: bool = False, type: Any = None,
+        priority: int = 0) -> Registration:
     """Set one value inside a line by path, leaving the rest alone:
     `data.set("weapon", "Rapier", "strikeChain[2].power[0]", 40)`. Paths use
     `.` for fields, `[n]` for list items and `[field=value]` for the item whose
     field equals value; a bad path is logged with the failing segment and what
     exists. Enum columns take the constructor name, flags columns a list of
-    flag names."""
-    return cdb.set(sheet, key, path, value, priority=priority)
+    flag names. A column the sheet does not have is an error that points at
+    `add_column`; `create=True` (with `type=` unless the value is a bool, int,
+    float or string) adds it as an optional column first."""
+    return cdb.set(sheet, key, path, value, create=create, type=type, priority=priority)
 
 
 def unset(sheet: str, key: Any, path: str, *, missing_ok: bool = False, priority: int = 0) -> Registration:
@@ -111,6 +115,47 @@ def clone(sheet: str, source: Any, new_key: Any, changes: dict[str, Any] | None 
 def apply_file(path, *, priority: int = 0) -> Registration:
     """Apply a JSON patch document (see `CastleDB.apply`) when the data loads."""
     return cdb.apply_file(path, priority=priority)
+
+
+def add_column(sheet: str, name: str, type: Any, *, default: Any = cdb._MISSING, opt: bool = True,
+               at: int | None = None, priority: int = 0, **options: Any) -> Registration:
+    """Add a column to a sheet: `data.add_column("weapon", "rarity", "3", default=1)`. `type` is a
+    CastleDB type string (`"3"` int, `"4"` float, `"2"` bool, `"1"` string, `"6:item"` reference to an
+    `item` line, `"5:A,B"` enum, `"8"` list with `sub={"columns": [...]}`). Columns are optional by
+    default, so the game's own code ignores them; `default` is written to every existing line (of a
+    sub-sheet such as `weapon@strikeChain`, every nested item). Two mods adding the same definition is
+    fine; a different definition of an existing column is logged as a warning and the first one stays."""
+    return cdb.add_column(sheet, name, type, default=default, opt=opt, at=at, priority=priority, **options)
+
+
+def remove_column(sheet: str, name: str, *, force: bool = False, missing_ok: bool = False,
+                  priority: int = 0) -> Registration:
+    """Remove a column and its values from every line. Refused while a reference column elsewhere points at
+    the sheet this id column identifies, unless `force`."""
+    return cdb.remove_column(sheet, name, force=force, missing_ok=missing_ok, priority=priority)
+
+
+def rename_column(sheet: str, name: str, new_name: str, *, priority: int = 0) -> Registration:
+    """Rename a column and its values in every line."""
+    return cdb.rename_column(sheet, name, new_name, priority=priority)
+
+
+def retype_column(sheet: str, name: str, type: Any = None, *, convert: Any = None, opt: bool | None = None,
+                  priority: int = 0, **options: Any) -> Registration:
+    """Change a column's type. `convert` is `"auto"` (default; only conversions that cannot lose a value), a
+    `{"map": {...}, "default": ...}` table, `"drop"` or a function; see `Sheet.retype_column`."""
+    return cdb.retype_column(sheet, name, type, convert=convert, opt=opt, priority=priority, **options)
+
+
+def add_sheet(name: str, columns: Any = (), *, props: dict[str, Any] | None = None, lines: Any = (),
+              priority: int = 0) -> Registration:
+    """Add a sheet with `columns` (`{"name": "id", "type": "0", "opt": False}`...) and initial `lines`."""
+    return cdb.add_sheet(name, columns, props=props, lines=lines, priority=priority)
+
+
+def remove_sheet(name: str, *, force: bool = False, missing_ok: bool = False, priority: int = 0) -> Registration:
+    """Remove a sheet. Refused while another sheet's reference column points at it, unless `force`."""
+    return cdb.remove_sheet(name, force=force, missing_ok=missing_ok, priority=priority)
 
 
 # -- linked weapons -------------------------------------------------------------
