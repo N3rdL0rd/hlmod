@@ -144,5 +144,4 @@ rejects its own `res.pak`; dcmod ignores it on other builds. See
 
 ## What is not here (compared with DCCM)
 
-`hxbit` serialisation hooks, an options slider, and Steam Cloud sync for mod slot
-data. Each needs native-side groundwork (see the [roadmap](./roadmap.md)).
+`hxbit` serialisation hooks and Steam Cloud sync for mod slot data are not available.

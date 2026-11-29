@@ -401,4 +401,4 @@ the patcher also honours `HLMOD_CRASHLINK=<dir containing the crashlink package>
 ## Not (yet) possible
 
 Adding new functions and applying patches to bytecode already in memory (instead of
-a patched copy) are not supported; see the [roadmap](./roadmap.md).
+a patched copy) are not supported.

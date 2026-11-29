@@ -60,8 +60,6 @@ hlmod aims to be a generic, easy-to-use Hashlink modding framework that works wh
 - [ ] Game-specific base libraries:
   - [x] Dead Cells (`dcmod`) base library: startup, data.cdb, localisation, per-slot data, console, Mods options pages, pause-menu buttons, hero/run/save events and the weapon registry
 
-See [`docs/roadmap.md`](docs/roadmap.md) for what is not supported and what is planned.
-
 ## Installation
 
 See [`docs/installation.md`](docs/installation.md) for installing hlmod into
