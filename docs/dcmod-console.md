@@ -1,5 +1,5 @@
 ---
-sidebar_position: 19.81
+sidebar_position: 27
 ---
 
 # dcmod: console commands

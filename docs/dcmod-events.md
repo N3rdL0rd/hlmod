@@ -1,5 +1,5 @@
 ---
-sidebar_position: 19.63
+sidebar_position: 25
 ---
 
 # dcmod: gameplay events

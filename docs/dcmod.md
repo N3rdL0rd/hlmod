@@ -1,5 +1,5 @@
 ---
-sidebar_position: 19.5
+sidebar_position: 20
 ---
 
 # dcmod: the Dead Cells base library

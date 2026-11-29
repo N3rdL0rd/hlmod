@@ -1,5 +1,5 @@
 ---
-sidebar_position: 19.65
+sidebar_position: 28
 ---
 
 # dcmod: hscript mods (Workshop scripts)
@@ -176,16 +176,16 @@ Hlmod.every(10, function() {
 
 ## Testing locally
 
-No Workshop needed: put the folder anywhere (for example `/tmp/mymod/hlmod/main.hx`, no
+No Workshop needed: put the folder anywhere (for example `/home/user/my_mod/hlmod/main.hx`, no
 `settings.json`/`res.pak` needed) and point dcmod at it:
 
 ```
-HLMOD_WORKSHOP_DIRS=/tmp/mymod ...        # or workshop_script_dirs = "/tmp/mymod" under [dcmod]
+HLMOD_WORKSHOP_DIRS=/home/user/my_mod ...        # or workshop_script_dirs = "/home/user/my_mod" under [dcmod]
 ```
 
 with `run_workshop_scripts = true` in `hlmod.toml`. The scripts run at `game_ready` (next frame),
 owner id `local-<folder name>`. Edit-and-restart is the loop; from the REPL,
-`dcmod.scripts.start_owner("local-mymod", "/tmp/mymod", "local")` re-runs a folder and replaces its
+`dcmod.scripts.start_owner("local-mymod", "/home/user/my_mod", "local")` re-runs a folder and replaces its
 listeners.
 
 ## Security

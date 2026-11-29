@@ -1,5 +1,5 @@
 ---
-sidebar_position: 19.55
+sidebar_position: 21
 ---
 
 # dcmod: accepted game builds

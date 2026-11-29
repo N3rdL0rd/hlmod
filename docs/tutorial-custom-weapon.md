@@ -1,5 +1,5 @@
 ---
-sidebar_position: 19.6
+sidebar_position: 22
 ---
 
 # Tutorial: a custom weapon

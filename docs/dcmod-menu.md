@@ -1,5 +1,5 @@
 ---
-sidebar_position: 19.64
+sidebar_position: 26
 ---
 
 # dcmod: the Mods menu and pause-menu buttons
