@@ -5,35 +5,25 @@ sidebar_position: 6
 # hlmod-sdk
 
 [`sdk/`](https://github.com/N3rdL0rd/hlmod/tree/main/sdk) is a small, globally-installable CLI that does everything the graphical
-installer does - download a build, install it into a game directory, remember where you put it - plus one thing the GUI
-doesn't: scaffolding a starter mod project against any install it knows about. It exists mostly so you never have to open
-a file browser to make a mod. `hlmod-sdk install`, then `hlmod-sdk new`, and you have a project with working editor
-intellisense before you've written a line of Python. `hlmod-sdk find` looks up the function, class or string
-to hook in the game's bytecode; `hlmod-sdk pack` and `hlmod-sdk install-mod` turn a project into a checked,
-distributable archive and install one into a game.
+installer does - download a build, install it into a game directory, remember where you put it - plus scaffolding a
+starter mod project against any install it knows about. `hlmod-sdk install`, then `hlmod-sdk new`, and you have a
+project with working editor intellisense before you've written a line of Python. `hlmod-sdk find` looks up the
+function, class or string to hook in the game's bytecode; `hlmod-sdk pack` and `hlmod-sdk install-mod` turn a project
+into a checked, distributable archive and install one into a game.
 
-The interesting bit isn't the CLI itself, it's that it *isn't* a reimplementation of the [graphical installer](./installation.md).
-`installer/main.py` (the Qt GUI) imports `install()` straight out of `hlmod_sdk.installer` and runs it on a background
-thread; the CLI in `hlmod_sdk/cli.py` calls the exact same function. One install routine, two front ends, and both of
-them record what they did into the same [registry file](#the-install-registry) - which is the whole reason `hlmod-sdk new`
-can find an install you made with the GUI three weeks ago without you typing the path back in.
+The CLI and the [graphical installer](./installation.md) share one install routine and record installs in the same
+[registry file](#the-install-registry), so `hlmod-sdk new` can find an install you made with the GUI.
 
 ## Installing the CLI itself
 
 ```sh
-# straight from a checkout of this repo...
+# straight from a checkout of this repo
 uv tool install ./sdk
 pipx install ./sdk
-
-# or from PyPI! <-- ignore this, I'm too lazy to publish on PyPi
-# uv tool install hlmod-sdk
-# pipx install hlmod-sdk
 ```
 
-It's a normal Python package (`requires-python = ">=3.10"`, one dependency: `requests`) that installs a `hlmod-sdk`
-console script (`hlmod_sdk.cli:main`). `uv tool install` and `pipx install` both put that script on your `PATH` in an
-isolated environment, which is the entire point - you shouldn't need a virtualenv lying around just to install a modding
-framework.
+It is a Python package (Python 3.10 or newer, one dependency: `requests`) that installs a `hlmod-sdk` console script.
+`uv tool install` and `pipx install` put it on your `PATH` in an isolated environment.
 
 ## `hlmod-sdk install`
 
@@ -41,8 +31,8 @@ framework.
 hlmod-sdk install <directory> [--type TYPE] [--version VERSION] [--tweak TWEAK] [--no-auto-detect]
 ```
 
-`directory` is the only required argument - the game folder to install into, created with `os.makedirs` if it doesn't
-already exist. Everything else has a default that's right for a plain vanilla install.
+`directory` is the only required argument - the game folder to install into, created if it doesn't already exist.
+Everything else has a default that's right for a plain vanilla install.
 
 **`--type`** picks which nightly build variant to download. The valid choices depend on *the platform running
 `hlmod-sdk`*, not the target game - the CLI only offers build types for your own OS, so cross-installing a Windows
@@ -87,21 +77,15 @@ hlmod-sdk install /path/to/game --no-auto-detect --tweak dcmod --tweak steam
 ```
 :::
 
-Auto-detection (`detect_tweaks`) checks: `steam.hdll` present *and* running on a POSIX host → use-existing-steam;
+Auto-detection checks: `steam.hdll` present *and* running on a POSIX host → use-existing-steam;
 `sdl.hdll` present → use-existing-sdl; `openal.hdll` present *and* running on Windows → use-existing-openal; a
-`deadcells`/`deadcells.exe` binary present → install dcmod. It never auto-selects `no-base-mods` - skipping the
-framework mods is something you have to ask for on purpose.
+`deadcells`/`deadcells.exe` binary present → install dcmod. It never auto-selects `no-base-mods`.
 
-Under the hood, a successful `install()` call does, in order: resolve the version to a commit SHA and workflow run
-ID, download `hlmod-hl-nightly-python3.13-<artifact>.zip` from `nightly.link`, extract it into `<directory>/hlmod`,
-resolve tweaks (auto or manual), then copy the framework-managed pieces into place - a `run_hlmod.sh` (Linux) or
-`run_hlmod.bat` (Windows) launcher script that sets `PYTHONHOME`/`PYTHONPATH` (and `LD_LIBRARY_PATH` on Linux) to
-point at the bundled embedded Python before exec-ing `hl.bin`/`hl.exe`, plus `hlobj.py`/`hlobj.pyi`/`hlvalues.py`
-and the `modcore` package into `mods/` (unless `no-base-mods`), plus `hlmod.pyi` unconditionally, since `import hlmod`
-needs its stub even with the framework skipped. It only ever touches those specific paths - any other mods already
-sitting in `mods/`, yours or someone else's, are left alone across reinstalls and updates. The very last step records
-the install in the registry; that step is best-effort (an `OSError` there is swallowed rather than failing an
-otherwise-successful install).
+An install downloads the build, extracts it into `<directory>/hlmod`, and adds a `run_hlmod.sh` (Linux) or
+`run_hlmod.bat` (Windows) launcher that points at the bundled embedded Python, plus `hlobj.py`/`hlobj.pyi`/`hlvalues.py`
+and the `modcore` package in `mods/` (unless `no-base-mods`) and `hlmod.pyi` (always, since `import hlmod` needs its
+stub). Any other mods already in `mods/` are left alone across reinstalls and updates. The install is then recorded in
+the registry; a failure to write the registry does not fail the install.
 
 ## `hlmod-sdk list`
 
@@ -151,11 +135,10 @@ hlmod-sdk new my_sword --template weapon
 
 ## Templates
 
-Each template is a directory of files under `sdk/hlmod_sdk/templates/<name>/` (shipped in the wheel). `{mod_id}`,
-`{mod_title}`, `{MOD_ID}` and a few other tokens are substituted in file contents and file names; nothing else is
-touched, so the Python in a template is real Python. Every template renders to a `README.md` with the **exact run command
-for the target install**, a `pyrightconfig.json`, and a mod whose `MOD_INFO` has a `version` and the right
-`dependencies`:
+Each template is a directory of files shipped with the SDK. `{mod_id}`, `{mod_title}`, `{MOD_ID}` and a few other
+tokens are substituted in file contents and file names; nothing else is touched, so the Python in a template is real
+Python. Every template renders to a `README.md` with the **exact run command for the target install**, a
+`pyrightconfig.json`, and a mod whose `MOD_INFO` has a `version` and the right `dependencies`:
 
 | `--template` | layout | `dependencies` | what it shows |
 |---|---|---|---|
@@ -163,13 +146,10 @@ for the target install**, a `pyrightconfig.json`, and a mod whose `MOD_INFO` has
 | `weapon` | `<id>/__init__.py`, `<id>/assets/` | `dcmod>=0.2`, `heaps>=0.3` | a Dead Cells weapon: a `DashSword` subclass, `dcmod.weapons.define`, a `/give<id>` console command, and a `heaps.add_overlay_dir` assets directory (modelled on [the custom-weapon tutorial](./tutorial-custom-weapon.md)) |
 | `data` | `<id>.py` | `dcmod>=0.2`, `heaps>=0.3` | a data-only mod: `data.modify` and a `heaps.cdb` path edit (`strikeChain[0].power[0]`) on `data.cdb`, and a text added with `lang.add` in two languages and shown with `lang.key` (see [data](./dcmod-data.md)) |
 | `menu` | `<id>.py` | `dcmod>=0.2` | an `Options > Mods` page with a toggle, a slider and a choice, bound to a `Settings` object stored with `modcore.config` (see [the menu](./dcmod-menu.md)) |
-| `patch` | `<id>/__init__.py`, `<id>/patches/example.hlpatch` | none | a [bytecode patch](./bytecode-patches.md) with an `expect:` fingerprint (checked against the real Dead Cells bytecode) and a commented edit-mode version. Patches are only found in a package directory, hence the layout |
+| `patch` | `<id>/__init__.py`, `<id>/patches/example.hlpatch` | none | a [bytecode patch](./bytecode-patches.md) with an `expect:` fingerprint and a commented edit-mode version. Patches are only found in a package directory, hence the layout |
 | `hook` | `<id>.py` | `dcmod>=0.2` | `@hook`, `@postfix_hook` and an `events.hero_damaged` subscriber, with `safe` and `optional` explained in comments and the README (see [hooks](./mods-hooks-events.md#hooks-that-cannot-take-the-game-down-safe-and-optional)) |
 
-The Dead Cells templates name `hlboot.dat` in their run command; `basic` leaves `<game>.hl`. The weapon and hook
-templates type-check cleanly with pyright against a real install's generated stubs
-(`sdk/tests/test_templates.py` runs pyright on every rendered template when it is installed and a mods directory with
-Dead Cells stubs is available: `HLMOD_STUB_MODS=/path/to/mods`, default `/tmp/dcrun/mods`).
+The Dead Cells templates name `hlboot.dat` in their run command; `basic` leaves `<game>.hl`.
 
 A template project is not a copy of the game's `mods/` folder: keep it in its own directory and load it with
 `HLMOD_EXTRA_MODS`, which is exactly what the generated README's command does:
@@ -208,9 +188,8 @@ hlmod-sdk pack [DIR] [-o out.zip] [--mod NAME] [--pak] [--strip] [--build SHA256
 
 Packages the mod project in `DIR` (default `.`) as `<id>-<version>.hlmod.zip` (in the current directory unless `-o`
 says otherwise). `DIR` is a project directory holding `<id>.py` or `<id>/__init__.py` (or the package directory itself).
-Nothing is imported: `MOD_INFO` is read with the same literal parser the runtime uses
-(`hlmod-hl/python/mod_sorter.py`, loaded by path; a built wheel carries a copy), so a mod that needs the game still
-packs anywhere.
+Nothing is imported: `MOD_INFO` is read with the same literal parser the runtime uses, so a mod that needs the game
+still packs anywhere.
 
 **Validation** runs first and reports *every* problem at once, then exits 1 without writing anything:
 
@@ -222,10 +201,10 @@ packs anywhere.
 * every `.py` file compiles (syntax only; nothing is executed).
 * no `__pycache__`, `.pyc`, `.git`, `.idea`, `.vscode`, `*.swp`, `*~`, `.DS_Store`... in the package, and no symbolic links.
   `--strip` leaves junk out instead of failing (handy after running the game against the project, which creates `__pycache__`).
-* every `patches/*.hlpatch` parses with `modcore._patches.format.parse` (header keys, `expect:` format, edit-mode steps,
-  non-empty body), patch ids are unique, and no `.hlpatch` sits outside `<id>/patches/` where it would never load. The
-  parser comes from a hlmod checkout or from `--install`'s `mods/modcore/_patches`; with neither, packing continues with
-  a warning that patches were not validated.
+* every `patches/*.hlpatch` parses (header keys, `expect:` format, edit-mode steps, non-empty body), patch ids are
+  unique, and no `.hlpatch` sits outside `<id>/patches/` where it would never load. The patch parser comes from a hlmod
+  checkout or from `--install`'s `mods/modcore`; with neither, packing continues with a warning that patches were not
+  validated.
 * `--build` digests (and an optional `MOD_INFO["builds"]` list) are lowercase hex sha256.
 
 **`--pak`** additionally builds `<id>/res.pak` from `<id>/assets/` with the pure-Python `heaps.pak` writer (`tools/res.py pak
@@ -299,8 +278,8 @@ unpacked archive directory (one with `hlmod-mod.json`), or a mod project (valida
 3. **Overwrite policy.** An installed mod with the same id is replaced only if it is the same version we installed, or
    with `--force`. A mod you placed by hand (not in the ledger) or one whose id is defined in a differently named
    file is never silently overwritten (the latter never, even with `--force`: remove or rename it yourself).
-4. **Requirements.** The new mod is dropped into the set of installed mods and the runtime's own resolver
-   (`mod_sorter.resolve`) runs on the result, so you get the loader's exact verdicts. If the new mod, or any installed
+4. **Requirements.** The new mod is added to the set of installed mods and the runtime's own dependency resolver
+   runs on the result, so you get the loader's exact verdicts. If the new mod, or any installed
    mod, would be skipped because of it, nothing is installed and the error is the loader's report:
 
    ```
@@ -384,18 +363,17 @@ says which ancestor declares them, which is the name you have to hook. With no m
   dynamic field names).
 - *fields*: every class that declares a field of that name, with its type and how often it is read and written.
 
-**The index.** Parsing a 17 MB bytecode with crashlink takes seconds and about 2 GB of RAM, so the first query for a given
-`hlboot.dat` builds a compact SQLite index once (progress lines go to stderr) and every later query reads only that
-file. It lives at `~/.cache/hlmod-sdk/<sha256 of the bytecode>.db` (`$XDG_CACHE_HOME`, `%LOCALAPPDATA%\hlmod-sdk\cache` on
-Windows, `$HLMOD_SDK_CACHE` overrides), is keyed by the hash of the file and is rebuilt (and the stale one deleted)
-automatically when the game updates. `--rebuild-index` forces it.
+**The index.** The first query for a given `hlboot.dat` builds a compact SQLite index once (progress lines go to stderr);
+every later query reads only that file. On Dead Cells the build takes about 10 s and about 2 GB of RAM. The index lives at
+`~/.cache/hlmod-sdk/<sha256 of the bytecode>.db` (`$XDG_CACHE_HOME`, `%LOCALAPPDATA%\hlmod-sdk\cache` on Windows,
+`$HLMOD_SDK_CACHE` overrides) and is rebuilt automatically when the game updates. `--rebuild-index` forces it.
 
 crashlink is only needed for building the index and for `show`. It is found in this order: `$HLMOD_CRASHLINK` (the
 directory that contains the `crashlink` package), `<install>/mods/_vendor` of the selected or any registered install,
 the repository's `vendor/crashlink`, an installed `crashlink` package. If none exists, `find` prints these options and
 keeps working for already indexed bytecode.
 
-On the Dead Cells install (first call, cold cache: 10.4 s to build, about 2 GB peak; later calls: 0.2 s):
+Examples on the Dead Cells install:
 
 ```text
 $ hlmod-sdk find Delayer.addF --kind function
@@ -475,9 +453,9 @@ class libs.Delayer {
 }
 ```
 
-Decompiling re-parses the bytecode and crashlink builds its inlining caches the first time, which takes tens of seconds
-on a game this size (about 40 s here); the run stops with a message after `--timeout` seconds (default 120). The decompiler
-is documented as incomplete: when it fails, `show` says so and the opcodes are still available from crashlink itself.
+Decompiling takes tens of seconds the first time on a game this size; the run stops with a message after `--timeout`
+seconds (default 120). The decompiler is incomplete: when it fails, `show` says so and the opcodes are still available
+from crashlink itself.
 
 ## The install registry
 
@@ -504,14 +482,9 @@ The shape (schema version 1) is about as plain as JSON gets:
 }
 ```
 
-Writes are atomic (`installs.json.tmp` written first, then `os.replace`d over the real file), and a missing or
-corrupt registry file is treated the same as an empty one rather than raising - `hlmod-sdk list` on a fresh machine
-just tells you nothing's registered instead of crashing.
-
-The reason this file matters more than its size suggests: `hlmod_sdk.installer.install()` is the *only* function
-that writes to it, and both the GUI installer and `hlmod-sdk install` call that same function. Install a game through
-the GUI, and it shows up in `hlmod-sdk list` and is selectable by `hlmod-sdk new --install ...` immediately - no
-separate "import" step, no keeping two lists in sync, because there was only ever one list.
+A missing or corrupt registry file is treated as empty, so `hlmod-sdk list` on a fresh machine reports that nothing is
+registered. Both the GUI installer and `hlmod-sdk install` write to it, so an install made through either shows up in
+`hlmod-sdk list` and can be selected by `hlmod-sdk new --install ...` immediately.
 
 ## See also
 
