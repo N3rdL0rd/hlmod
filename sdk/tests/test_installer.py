@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -202,6 +203,23 @@ class InstallFilesTests(unittest.TestCase):
                 self.assertTrue(os.path.exists(os.path.join(d, "run_hlmod.sh")))
             else:
                 self.assertTrue(os.path.exists(os.path.join(d, "run_hlmod.bat")))
+
+
+@unittest.skipUnless(os.name == "nt", "runs cmd.exe")
+class WindowsLauncherTests(unittest.TestCase):
+    def test_reports_a_missing_lib_from_a_path_with_spaces_and_parentheses(self):
+        # `%~dp0` under "Program Files (x86)" contains a ")" that closed the
+        # `if not exist ... (` block early, so cmd aborted with
+        # "<...> was unexpected at this time." instead of the error message.
+        with tempfile.TemporaryDirectory() as d:
+            game = Path(d) / "Program Files (x86)" / "Steam" / "steamapps" / "common" / "Dead Cells"
+            game.mkdir(parents=True)
+            (game / "run_hlmod.bat").write_text(installer.LAUNCH_SCRIPT_WINDOWS)
+            result = subprocess.run(["cmd", "/c", "run_hlmod.bat"], cwd=game, capture_output=True, text=True)
+            output = result.stdout + result.stderr
+            self.assertEqual(result.returncode, 1, output)
+            self.assertIn(str(game / "hlmod" / "Lib"), output)
+            self.assertNotIn("unexpected at this time", output)
 
 
 class InstallEndToEndTests(unittest.TestCase):

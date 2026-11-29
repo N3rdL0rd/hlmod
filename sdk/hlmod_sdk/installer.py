@@ -113,19 +113,24 @@ export LD_LIBRARY_PATH="$SYSTEM_LIBS:$HLMOD_DIR"
 exec "$HLMOD_DIR/hl.bin" "$@"
 """
 
+# cmd parses a whole `(...)` block before running it, and a ")" inside an
+# unquoted expansion ends the block: an install under "Program Files (x86)"
+# died with "<...> was unexpected at this time." because the error message
+# echoed %HLMOD_DIR% unquoted. `goto` keeps the error path out of any block.
 LAUNCH_SCRIPT_WINDOWS = """@echo off
 setlocal
 set "DIR=%~dp0"
 set "HLMOD_DIR=%DIR%hlmod"
 
-if not exist "%HLMOD_DIR%\\Lib" (
-    echo Error: Directory %HLMOD_DIR%\\Lib does not exist.
-    exit /b 1
-)
-
+if not exist "%HLMOD_DIR%\\Lib" goto missing_python
 set "PYTHONHOME=%HLMOD_DIR%"
 set "PYTHONPATH=%HLMOD_DIR%"
 "%HLMOD_DIR%\\hl.exe" %*
+exit /b %ERRORLEVEL%
+
+:missing_python
+echo Error: Directory "%HLMOD_DIR%\\Lib" does not exist.
+exit /b 1
 """
 
 
