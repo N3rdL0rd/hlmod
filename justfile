@@ -133,13 +133,13 @@ hlchroma:
     # ucrtbased.dll, which no user machine has, so the hdll fails to load.
     rm -Rf hlchroma/build
     cd hlchroma && mkdir build && cd build && cmake -G "Ninja" -DCMAKE_BUILD_TYPE=Release .. && cmake --build . --parallel && cd ..\..\
-    cp hlchroma\build\bin\chroma.hdll hdll\
+    cp hlchroma\build\chroma.hdll hdll\
 
 hldiscord:
     #!cmd.exe /C
     rm -Rf hldiscord/build
     cd hldiscord && mkdir build && cd build && cmake -G "Ninja" -DCMAKE_BUILD_TYPE=Release .. && cmake --build . --parallel && cd ..\..\
-    cp hldiscord\build\bin\discord.hdll hdll\
+    cp hldiscord\build\discord.hdll hdll\
 
 
 pull:

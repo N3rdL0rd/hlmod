@@ -396,7 +396,8 @@ jobs:
         # chroma.hdll is mandatory: Dead Cells' bytecode always loads it.
         # discord.hdll is an optional extra only the MSVC jobs can build.
         foreach ($name in @("chroma", "discord")) {
-            $built = Get-ChildItem -Path "$name/build" -Recurse -Filter "$name.hdll" -ErrorAction SilentlyContinue | Select-Object -First 1
+            $dir = if ($name -eq "chroma") { "hlchroma" } else { "hldiscord" }
+            $built = Get-ChildItem -Path "$dir/build" -Recurse -Filter "$name.hdll" -ErrorAction SilentlyContinue | Select-Object -First 1
             if (-not $built) {
                 if ($name -eq "chroma") { throw "chroma.hdll was not built" }
                 Write-Host "No $name.hdll for this toolchain, skipping."
