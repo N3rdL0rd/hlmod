@@ -7,7 +7,7 @@
     res.py pak merge merged.pak base.pak mod_a.pak mod_b.pak [--wide]   (later wins)
     res.py pak verify res.pak
     res.py cdb diff base.cdb modified.cdb -o patch.json        (a heaps.cdb patch document)
-    res.py cdb apply base.cdb patch.json -o patched.cdb        (add / modify / edit / remove; fields removed with {"$remove": true})
+    res.py cdb apply base.cdb patch.json -o patched.cdb        (columns / props / create / drop / remove / modify / edit / add; fields removed with {"$remove": true})
     res.py atlas info res.pak:atlas/Rat.atlas
     res.py atlas unpack res.pak:atlas/Rat.atlas out_dir [--sheets DIR]  (untrimmed frames: out_dir/<tile>-<index>.png)
     res.py atlas pack frames_dir out/myIcon.atlas [--max-size 2048] [--padding 1]  (also writes the sheet PNG(s))
@@ -269,7 +269,8 @@ def main() -> int:
             patch = read_cdb(args.base).diff(read_cdb(args.modified))
             Path(args.output).write_text(json.dumps(patch, indent=2, ensure_ascii=False), encoding="utf-8")
             total = sum(len(v.get("add", [])) + len(v.get("modify", {})) + len(v.get("remove", []))
-                        + sum(len(steps) for steps in v.get("edit", {}).values()) for v in patch.values())
+                        + sum(len(steps) for steps in v.get("edit", {}).values()) + len(v.get("columns", []))
+                        + sum(key in v for key in ("create", "drop", "props", "separators")) for v in patch.values())
             print(f"{total} changes across {len(patch)} sheets")
         else:
             db = read_cdb(args.base)
