@@ -397,13 +397,15 @@ jobs:
         # discord.hdll is an optional extra only the MSVC jobs can build.
         foreach ($name in @("chroma", "discord")) {
             $dir = if ($name -eq "chroma") { "hlchroma" } else { "hldiscord" }
-            $built = Get-ChildItem -Path "$dir/build" -Recurse -Filter "$name.hdll" -ErrorAction SilentlyContinue | Select-Object -First 1
+            # MinGW prefixes shared libraries with "lib"; the loader asks for
+            # the bare name, so rename on the way into the artifact.
+            $built = Get-ChildItem -Path "$dir/build" -Recurse -Filter "*$name.hdll" -ErrorAction SilentlyContinue | Select-Object -First 1
             if (-not $built) {
                 if ($name -eq "chroma") { throw "chroma.hdll was not built" }
                 Write-Host "No $name.hdll for this toolchain, skipping."
                 continue
             }
-            Copy-Item -Path $built.FullName -Destination $ARTIFACT_DIR
+            Copy-Item -Path $built.FullName -Destination (Join-Path $ARTIFACT_DIR "$name.hdll")
         }
         Write-Host "Copied freshly built hdlls to artifact directory."
 
