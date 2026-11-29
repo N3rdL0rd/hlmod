@@ -291,18 +291,21 @@ jobs:
           cp ./hlsteam/steam.hdll ./hlmod-hl/build/bin/steam.hdll
           cp ./Steamworks-SDK/redistributable_bin/win64/steam_api64.dll ./hlmod-hl/build/bin/steam_api64.dll
 
+    # Release, not the project's default Debug: a Debug steam.hdll imports
+    # MSVCP140D/VCRUNTIME140D/ucrtbased, which no user machine has, so the
+    # game aborts with "Failed to load library steam.hdll" (error 126).
     - name: Build hlsteam (Windows/MSVC)
       if: runner.os == 'Windows' && matrix.compiler == 'msvc'
       run: |
           set HASHLINK_SRC=..\hlmod-hl
           cd hlsteam
-          msbuild hlsteam.vcxproj
+          msbuild hlsteam.vcxproj /p:Configuration=Release /p:Platform=x64
           cd ..
 
     - name: Copy hlsteam (Windows/MSVC)
       if: runner.os == 'Windows' && matrix.compiler == 'msvc'
       run: |
-          cp hlsteam/x64/Debug/steam.hdll hlmod-hl/build/bin/steam.hdll
+          cp hlsteam/x64/Release/steam.hdll hlmod-hl/build/bin/steam.hdll
           cp Steamworks-SDK/redistributable_bin/win64/steam_api64.dll hlmod-hl/build/bin/steam_api64.dll
 
     - name: Clean MSVC intermediate files

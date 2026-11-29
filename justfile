@@ -120,11 +120,11 @@ hlsteam:
 hlsteam-win:
     #!cmd.exe /C
     @just hlsteam-common
-    set HASHLINK_SRC=..\hlmod-hl & "{{MSVC_VARS_SCRIPT}}" x64 & cd hlsteam & msbuild hlsteam.vcxproj /t:Clean & msbuild hlsteam.vcxproj
+    set HASHLINK_SRC=..\hlmod-hl & "{{MSVC_VARS_SCRIPT}}" x64 & cd hlsteam & msbuild hlsteam.vcxproj /t:Clean /p:Configuration=Release /p:Platform=x64 & msbuild hlsteam.vcxproj /p:Configuration=Release /p:Platform=x64
     @just hlsteam-win-copy
 
 hlsteam-win-copy:
-    cp hlsteam/x64/Debug/steam.hdll hdll/steam.hdll
+    cp hlsteam/x64/Release/steam.hdll hdll/steam.hdll
     cp Steamworks-SDK/redistributable_bin/win64/steam_api64.dll hlmod-hl/build/bin/
 
 hlchroma:
