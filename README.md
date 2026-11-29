@@ -14,7 +14,7 @@ Start at [`docs/index.md`](docs/index.md).
 
 ## Introduction; Or, "Why another modding framework? Don't we already have DCCM?"
 
-Astute observation! Although DCCM is fantastic and very well-developed, it exists *specifically* for Dead Cells. Although, with some work, DCCM could be generalized to other applications and games (think: Wartales, Northgard, Dune: Spice Wars, etc.), it's still *just a Dead Cells modding tool*.
+Although DCCM is fantastic and very well-developed, it exists *specifically* for Dead Cells. Although, with some work, DCCM could be generalized to other applications and games (think: Wartales, Northgard, Dune: Spice Wars, etc.), it's still *just a Dead Cells modding tool*.
 
 hlmod aims to be a truly generic, easy-to-use Hashlink modding framework that Just Works everywhere Hashlink does. In the long run, it should be able to do everything that DCCM does, and possibly even more!
 
@@ -35,17 +35,14 @@ hlmod aims to be a truly generic, easy-to-use Hashlink modding framework that Ju
 - [x] HNULL casting support
 - [x] Obj wrappers, metaclasses and Python interfaces for HL objects
 - [x] Static Obj support and global instance support
-  - [x] Close the import-time lifecycle gap for static data fields
 - [x] HVIRTUAL data and callable-field proxies
 - [x] HENUM, HDYNOBJ and HREF wrappers plus native inspection
-- [x] HBYTES buffers bounded by their real allocation (abstracts stay opaque by design)
+- [x] HBYTES buffers (abstracts stay opaque)
 - [x] Hook a function by name
 - [x] Composable hooks, mod ownership, lifecycle and reload
 - [x] Game-core event objects with large-scale broadcast dispatch
 - [x] Subclass an HL object from Python with native dispatch and round-trip identity
 - [x] Stub generation and editor ergonomics
-- [x] Runtime lifecycle and documentation
-- [x] Custom Haxe fixture coverage for hooks, closures, statics, subclasses, GC, and generated proxies
 - [x] Harmony-style prefix/postfix patches sharing the same hook chain as `hook()`
 - [x] Hook `@:hlNative` functions via an x86-64 inline detour, not just JIT-compiled bytecode
 - [x] Global TOML-backed configuration (`modcore.config`), one section per mod
@@ -61,10 +58,9 @@ hlmod aims to be a truly generic, easy-to-use Hashlink modding framework that Ju
   - [x] `.pak` read/write, resource transforms, frame events, and `tools/res.py`
   - [ ] Generic `hxbit` save-game serialization hooks
 - [ ] Game-specific base libraries:
-  - [x] Dead Cells (`dcmod`) base library: startup, data.cdb, localisation, per-slot data, console, options-menu rows, hero/run/save events and the weapon registry verified in-game (see the roadmap for the few remaining checks)
-    - [ ] Dedicated Mods options section and pause-menu buttons
+  - [x] Dead Cells (`dcmod`) base library: startup, data.cdb, localisation, per-slot data, console, Mods options pages, pause-menu buttons, hero/run/save events and the weapon registry
 
-See [`docs/roadmap.md`](docs/roadmap.md) for the detailed list of known shortfalls and what is verified.
+See [`docs/roadmap.md`](docs/roadmap.md) for what is not supported and what is planned.
 
 ## Installation
 
@@ -74,7 +70,7 @@ a game (a graphical installer, or manual unzip).
 ## Building
 
 See [`docs/building.md`](docs/building.md) for build dependencies, compiling,
-and the verification/test suites. Quick start on Linux:
+and the test suites. Quick start on Linux:
 
 ```sh
 just prepare
