@@ -37,9 +37,25 @@ So a Python subclass of a serialised class saves as its base class and reloads a
 
 `Weapon` classes (`tool.Weapon` and its subclasses, including [custom weapons](../dcmod-weapons.md)) are not serialised at all; only the `InventItem` id is, and the game rebuilds the weapon from it after loading.
 
+## Identity of objects across a save and load
+
+A stable key for an object needs a value that the stream stores and the game never rewrites.
+
+| Value | Behaviour |
+|---|---|
+| `InventItem.permanentId` | assigned in the `InventItem` constructor from `GameData.itemPermaId` (`getNextItemPermanentId`, a counter starting at 0 per run) when a game exists, otherwise `-1`; a serialised field; the same value after `Save.readSave` and after a fresh process loads the file (a weapon item created in a run kept id 259) |
+| start-of-run items (`PrisonerCloth`, `StartSword`) | `-1`: created before `Game.ME` exists, no identity |
+| `Inventory.onReload` (runs after load) | gives a later item with the same `permanentId` as an earlier one a new id |
+| `GameData.curRunId` | `user.userStats.runs` at run start; serialised; equal after load; identifies the run |
+| `__uid` of items and the hero | unchanged by `genSave`/`readSave` and by `Save.save(user, true)` in one process and after loading in a fresh process; `Save.syncGameData` runs `Serializer.set_remapIds(true)`, which rewrites the uids of live objects, so it is not a key |
+| `GameData.inventory` | a second inventory with the same items (same `permanentId`, other `__uid`) |
+| `Weapon` objects | not serialised; `Weapon.item` is the item the weapon was built for, so a weapon's key is its item's key |
+
+`dcmod.persist` keys weapons and items by `"<curRunId>:<permanentId>"`; see [dcmod: persistent state](../dcmod-persist.md). Entities have no stable identity of this kind and need a mod-supplied `persist_key`.
+
 ## Limits for mods
 
-- Keep per-run or per-slot data in [`dcmod.saves`](../dcmod.md#per-slot-mod-data-dcmodsaves), not in subclass attributes, and re-attach it when the objects exist again (`events.save_loaded`, `hero_ready`).
+- Keep per-run or per-slot data in [`dcmod.saves`](../dcmod.md#per-slot-mod-data-dcmodsaves) (or declare it with [`dcmod.persist`](../dcmod-persist.md)), not in subclass attributes, and re-attach it when the objects exist again (`events.save_loaded`, `hero_ready`).
 - A Python subclass has no `hl.Class`, no entry in `CLASSES` and no class id of its own. A mod cannot add a class to a stream: a name outside `CLASSES` makes the whole load fail with `Missing class`, so a save written with such a class would not load without the mod.
 - The class table of a stream is readable in Python (`hxbit_probe.parse_hxs_header`); the serializer events in [dcmod: gameplay events](../dcmod-events.md#serialisation) report each stream's bytes.
 

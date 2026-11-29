@@ -101,6 +101,11 @@ factory)`, remains for full control: `factory(hero, item)` returns the
 `define` has no "when the hero attacks, do X" shortcuts: a weapon
 that behaves differently is a subclass.
 
+A weapon is rebuilt from its item whenever it is equipped or a save loads, so Python
+attributes of the subclass (a charge counter) do not survive by themselves. Decorating the
+class with `@persist.register` and declaring `__persist__ = ("charges",)` stores them with
+the save slot and sets them on the rebuilt weapon; see [dcmod.persist](./dcmod-persist.md).
+
 ### Trying a weapon
 
 `weapons.drop("SlowPan")` drops one at the hero's feet (in a run), and the

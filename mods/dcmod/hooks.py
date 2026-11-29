@@ -6,7 +6,7 @@ from stubs import ui
 from stubs import h2d
 from stubs.pr import Game, TitleScreen
 from stubs.ui import NewsPanel
-from . import builds, console, debug, events, game_command, globals, lang, menu, saves, weapons
+from . import builds, console, debug, events, game_command, globals, lang, menu, persist, saves, weapons
 from .settings import settings
 from .util import log
 
@@ -277,6 +277,12 @@ def hook_lang_get_texts(context: HookContext[[Any], Any], language: Any) -> Any:
 def hook_weapon_create(context: HookContext[[Any, Any], Any], hero: Any, item: Any) -> Any:
     weapon = weapons.create(hero, item)
     return weapon if weapon is not None else context.call_next(hero, item)
+
+
+@hook("tool.Weapon.dispose", optional=True, safe=True)
+def hook_weapon_dispose(context: HookContext[[Any], None], this: Any) -> None:
+    persist.snapshot(this)
+    context.call_next(this)
 
 
 @hook("ui.Options.showMain", optional=True, safe=True)
