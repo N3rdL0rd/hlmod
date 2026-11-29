@@ -4,30 +4,30 @@ sidebar_position: 12
 
 # GC controls
 
-`hlmod` exposes five thin bindings onto HashLink's own garbage collector: `gc_major()`, `gc_stats()`, `gc_enable(bool)`, `is_gc_ptr(ptr)`, and `gc_memsize(ptr)`. All five talk to *HL's* GC - the native mark-and-sweep collector that owns every `vobj`, `varray`, `vdynamic`, and byte buffer the HL runtime allocates. This is not CPython's GC. Your Python objects - the `HlObjectMeta`-generated wrapper instances, the plain Python lists and dicts a mod's own code creates, the `HlPtr` handles themselves - are managed by CPython's reference counting and cycle collector exactly as they would be in any other embedded Python, and none of these five functions touch it. `hlmod.gc_enable(False)` does not pause Python's collector, `gc_stats()` does not report Python heap size, and disabling one has zero effect on the other. They are two separate collectors, running two separate allocators, for two separate heaps, and the only thing they have in common is the letters "GC."
+`hlmod` exposes five bindings onto HashLink's garbage collector: `gc_major()`, `gc_stats()`, `gc_enable(bool)`, `is_gc_ptr(ptr)` and `gc_memsize(ptr)`. They act on the HL collector, which owns every object, array, dynamic value and byte buffer the HL runtime allocates. They do not touch Python's memory management: Python objects (wrapper instances, a mod's own lists and dicts, the `HlPtr` handles themselves) are managed by CPython as usual. `gc_enable(False)` does not pause Python's collector, and `gc_stats()` does not report the Python heap.
 
-## Where the numbers come from
+## gc_stats()
 
-`hl_gc_stats()` (implemented in `gc.c`, exported through `hlmod_py_gc_stats` in `hlmod_api.c`) reads three counters straight off the collector's internal `gc_stats` struct:
+`gc_stats()` returns three counters:
 
-- **`total_allocated`** - the cumulative number of bytes ever requested from the GC page allocator, since the process started. It only goes up. A page that gets freed during a major collection doesn't get subtracted back out of this number; it's a lifetime counter, not a live-memory figure.
-- **`allocation_count`** - the cumulative number of individual GC allocations, same lifetime-counter behavior as above.
-- **`current_memory`** - the number of bytes currently held in GC pages (`gc_stats.pages_total_memory`). This one actually moves in both directions: it grows when the allocator maps a new page from the OS, and it shrinks when a major collection finds a page with nothing left alive in it and hands it back. This is the number that tells you what the collector is holding right now.
+- **`total_allocated`** - cumulative bytes ever requested from the GC since the process started. It only goes up; freed pages are not subtracted.
+- **`allocation_count`** - cumulative number of GC allocations. Also only goes up.
+- **`current_memory`** - bytes currently held in GC pages. It grows when the GC maps a new page and shrinks when a major collection frees an empty page. This is the number that tells you what the collector holds right now.
 
 ```
 >>> hlmod.gc_stats()
 {'total_allocated': 41823744, 'allocation_count': 128841, 'current_memory': 52428800}
 ```
 
-(See [REPL](./repl.md) for how to get an interactive prompt inside a running game to try this against.)
+(See [REPL](./repl.md) for an interactive prompt inside a running game.)
 
-`gc_major()` calls `hl_gc_major()`, which grabs the GC's global lock and runs a full stop-the-world mark-and-sweep unconditionally - it does not check whether the collector is enabled, more on that below. `is_gc_ptr(ptr)` and `gc_memsize(ptr)` both take an `HlPtr` and answer per-pointer questions: whether the address falls inside a page the GC owns, and if so, how many bytes the allocator actually reserved for that block (`gc_memsize` returns `None` for a pointer that isn't GC-managed - a stack address or something living outside the collector's pages entirely).
+`gc_major()` runs a full stop-the-world collection, whether or not collection is enabled. `is_gc_ptr(ptr)` and `gc_memsize(ptr)` take an `HlPtr`: the first tells whether the address is inside GC-owned memory, the second returns the size in bytes of the allocated block, or `None` for a pointer that is not GC-managed (a stack address, for example).
 
-## Automatic collection, and what disabling it actually does
+## Disabling automatic collection
 
-HL doesn't collect on a timer. Every allocation runs `gc_check_mark()`, which compares bytes and allocation-count deltas since the last mark against the page pool's current size (scaled by a threshold), and triggers a major collection the moment the growth looks large enough relative to what's already resident. `gc_enable(False)` flips a single flag (`gc_is_active`) that this check reads - when it's false, `gc_check_mark()` never fires `gc_major()` no matter how much the process allocates. It does not stop allocation itself; requests keep succeeding, pages keep getting mapped, `total_allocated` and `current_memory` both keep climbing, and nothing comes back to look for garbage until you either call `gc_enable(True)` again or invoke `gc_major()` by hand (which, as noted above, ignores the flag entirely and always runs).
+HL collects automatically when allocation has grown enough since the last collection. `gc_enable(False)` turns that off: allocation keeps succeeding, `total_allocated` and `current_memory` keep climbing, and nothing is collected until you call `gc_enable(True)` or `gc_major()`.
 
-That's the tradeoff, stated plainly: `gc_enable(False)` gets you a stretch of execution with zero mark-and-sweep pauses, which is exactly what you want when you're profiling allocation-heavy code and don't want a GC pause landing in the middle of your timing window and making a well-behaved function look like the slow one. The risk is that memory really does grow without bound for as long as it stays off - there's no backstop, no emergency collection when memory pressure gets bad, nothing. If the code under test is actually allocation-heavy, leaving `gc_enable(False)` set past the measurement window is a good way to turn a profiling session into an out-of-memory kill. Turn it back on (or call `gc_major()` explicitly) as soon as you have the numbers you came for.
+This gives a stretch of execution without collection pauses, useful when profiling allocation-heavy code. Memory grows without bound while it is off and there is no emergency collection, so re-enable it as soon as the measurement is done.
 
 ```python
 import hlmod
@@ -42,7 +42,7 @@ finally:
 
 ## Using gc_stats() to hunt a leak
 
-The lifetime counters (`total_allocated`, `allocation_count`) aren't much use for spotting a leak on their own - they only ever increase, leak or no leak. `current_memory`, taken before and after a forced major collection, is the useful signal: force a collection so you know you're looking at live memory rather than "stuff not yet noticed", snapshot it, run the operation under suspicion, force another collection, and compare.
+The lifetime counters only increase, so they say nothing about leaks. Compare `current_memory` before and after a forced collection: collect, snapshot, run the operation, collect again, compare.
 
 ```python
 import hlmod
@@ -59,13 +59,13 @@ after = hlmod.gc_stats()["current_memory"]
 print(f"current_memory delta after 1000 iterations: {after - before} bytes")
 ```
 
-A delta that stays roughly flat across repeated runs of the loop means whatever those iterations allocated got collected as expected. A delta that keeps climbing in proportion to the iteration count means something in that operation is holding a reference the collector can't drop - a closure kept alive in a hook table, a growing array somewhere, a root that never gets cleared. `is_gc_ptr()` and `gc_memsize()` are the next step down from there: once you have an `HlPtr` you suspect is the culprit, `gc_memsize()` tells you how big the allocation actually is, which is usually enough to point at which field or container is responsible.
+A delta that stays flat across repeated runs means the allocations were collected. A delta that grows with the iteration count means something holds a reference the collector cannot drop, such as a closure kept in a hook table or a growing array. `gc_memsize()` on a suspect `HlPtr` shows how large the allocation is, which usually points at the responsible field or container.
 
 :::note
-Because `gc_major()` is a genuine stop-the-world stop-and-mark - the whole process, not just an HL thread - do not call it from a hot path or a hook that runs every frame. Its home is one-off diagnostics from a REPL session or the occasional profiling script, not something you leave running inside a mod's normal execution.
+`gc_major()` stops the whole process. Do not call it from a hot path or a per-frame hook; use it for one-off diagnostics from a REPL session or a profiling script.
 :::
 
 ## See also
 
-- [REPL](./repl.md) - the easiest place to actually call these interactively against a running game.
-- [Design philosophy](./design-philosophy.md) - why `hlmod.gc_major()` and friends are raw, unergonomic bindings instead of something `modcore` wraps.
+- [REPL](./repl.md) - call these interactively against a running game.
+- [Design philosophy](./design-philosophy.md) - why these bindings are raw rather than wrapped by `modcore`.
