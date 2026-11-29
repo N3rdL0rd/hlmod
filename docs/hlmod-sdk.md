@@ -97,10 +97,12 @@ No arguments. Prints every registered install, most recently installed first, on
 
 ```
 1. /home/user/games/deadcells
-   build: Linux-gcc-Release  version: a1b2c3d  installed: 2026-09-10T18:04:22+00:00
+   hlmod 0.1.0  build: Linux-gcc-Release  commit: a1b2c3d  installed: 2026-09-10T18:04:22+00:00
 2. /home/user/games/some-other-hl-game
-   build: Windows-msvc-Release  version: 7f3e9aa  installed: 2026-08-02T09:11:47+00:00
+   hlmod 0.1.0  build: Windows-msvc-Release  commit: 7f3e9aa  installed: 2026-08-02T09:11:47+00:00
 ```
+
+The `hlmod` version is the runtime version recorded at install time; it is left out for an install whose runtime could not report one.
 
 If nothing is registered yet it prints a hint to run `hlmod-sdk install` first and exits with status 1.
 
@@ -111,8 +113,10 @@ hlmod-sdk new <name> [--install SELECTOR] [--dir PATH] [--template NAME]
 ```
 
 `name` becomes the mod's id after slugification: anything that isn't `[a-zA-Z0-9_]` becomes an underscore, leading
-and trailing underscores are stripped, and a leading digit gets an underscore prefixed (`3cool` → `_3cool`) since it
-wouldn't be a valid Python module name otherwise. A name that slugifies to nothing raises an error.
+and trailing underscores are stripped, a leading digit gets the prefix `m_` (`3cool` → `m_3cool`), and a Python
+keyword or a reserved id gets the suffix `_mod` (`class` → `class_mod`). The mod loader skips names starting with `_`
+and a module name cannot start with a digit, so the id always starts with a letter. The command prints the final id
+(`Mod id: m_3cool`). A name with no letters, digits or underscores raises an error.
 
 `--install SELECTOR` picks which registered install to target. The selector can be a 1-based index matching
 `hlmod-sdk list`'s output, an exact install path, or a unique case-insensitive substring of one - `--install 2`,
@@ -175,11 +179,6 @@ includes `<id>.py` (or the `<id>` package). See [Editor support](./editor-suppor
 }
 ```
 
-:::note
-A name that slugifies to a leading digit (`3cool` → `_3cool`) is a valid Python module name, but the mod loader
-skips names starting with `_`, so `hlmod-sdk pack` refuses it. Start mod ids with a letter.
-:::
-
 ## `hlmod-sdk pack`
 
 ```sh
@@ -193,10 +192,10 @@ still packs anywhere.
 
 **Validation** runs first and reports *every* problem at once, then exits 1 without writing anything:
 
-* `MOD_INFO` is a literal dictionary; `id` is a valid slug (letters, digits, `_`, starting with a letter; not `hlmod` or
-  `stubs`) and equals the module file / package directory name; `version` is present and parses with the
+* `MOD_INFO` is a literal dictionary; `id` is a valid slug (letters, digits, `_`, starting with a letter; not a Python keyword, `hlmod` or
+  `stubs`; an id starting with `_` is refused because the loader skips such modules) and equals the module file / package directory name; `version` is present and parses with the
   [version grammar](./mods-hooks-events.md); every `dependencies` entry parses (`dcmod>=0.2,<1`, `?optional`,
-  `hlmod>=0.0.1a`), none depends on the mod itself or lists an id twice; `name`, `description`, `license` are strings and
+  `hlmod>=0.1.0`), none depends on the mod itself or lists an id twice; `name`, `description`, `license` are strings and
   `authors` a string or list.
 * every `.py` file compiles (syntax only; nothing is executed).
 * no `__pycache__`, `.pyc`, `.git`, `.idea`, `.vscode`, `*.swp`, `*~`, `.DS_Store`... in the package, and no symbolic links.
@@ -291,9 +290,11 @@ unpacked archive directory (one with `hlmod-mod.json`), or a mod project (valida
    ```
 
    That covers missing dependencies, version conflicts, cycles and an upgrade that breaks a dependent
-   (`needs lib<2 but lib 2.0.0 is installed`). Optional dependencies only produce a note. The SDK does not know an
-   install's hlmod version (the registry records a commit): pass `--hlmod-version 0.0.1a` to check an `hlmod>=...`
-   requirement, otherwise it prints a note that the constraint was not checked.
+   (`needs lib<2 but lib 2.0.0 is installed`). Optional dependencies only produce a note. An `hlmod>=...`
+   requirement is checked against the install's hlmod version: `--hlmod-version V` if given, else the version the
+   install's launcher reports for `--hlmod-version`, else the version recorded in the registry at install time. If
+   none is available (an install made before the runtime had the flag), it prints a note that the constraint was not
+   checked.
 5. **Atomic swap.** An existing version is moved aside, the staged mod is renamed into place and the ledger is written
    (atomically, via a temporary file); any failure rolls the old files back. A failed install leaves no partial files
    and no temporary directories.
@@ -475,6 +476,7 @@ The shape (schema version 1) is about as plain as JSON gets:
     "/home/user/games/deadcells": {
       "mods_dir": "/home/user/games/deadcells/mods",
       "version": "a1b2c3d4e5f6...",
+      "hlmod_version": "0.1.0",
       "build_type": "Linux-gcc-Release",
       "installed_at": "2026-09-10T18:04:22+00:00"
     }

@@ -69,7 +69,7 @@ MOD_INFO = {
         "modcore",            # any version
         "dcmod>=0.2",         # at least 0.2
         "heaps>=0.2,<1",      # a range (comma = AND)
-        "hlmod>=0.0.1a",      # the hlmod runtime itself (its native version, currently 0.0.1a)
+        "hlmod>=0.1.0",       # the hlmod runtime itself (its version, see below)
         "?cosmetics>=1",      # optional: loaded first if present and compatible
     ],
 }
@@ -84,8 +84,8 @@ and `1.0 == 1`. Unlike pip, pre-releases are compared plainly (`<1` accepts
 
 - `==1.2.*` / `!=1.2.*` match a release prefix.
 - `~=1.2` is `>=1.2,==1.*`; `~=1.2.3` is `>=1.2.3,==1.2.*` (needs two or more parts).
-- `hlmod` is a pseudo-dependency: its version is the native runtime's (`hlmod.version`).
-  Mods may not use `hlmod` as their own id.
+- `hlmod` is a pseudo-dependency: its version is the runtime's release version (`hlmod.version`, currently `0.1.0`;
+  `hl --hlmod-version` prints it without starting a game). Mods may not use `hlmod` as their own id.
 - The `?` prefix marks an optional dependency. Absent, skipped or version-incompatible
   optional dependencies are *not* an error: the mod loads without them (an
   incompatible one is mentioned as a note). Present ones load first, and unloading

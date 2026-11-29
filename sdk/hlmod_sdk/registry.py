@@ -11,6 +11,7 @@ Schema (schema_version 1):
     "<absolute install path>": {
       "mods_dir": "<absolute path to mods/ inside the install>",
       "version": "<git commit sha installed>",
+      "hlmod_version": "<runtime version, e.g. 0.1.0; omitted when it could not be read>",
       "build_type": "<e.g. Linux-gcc-Release>",
       "installed_at": "<ISO-8601 UTC timestamp>"
     },
@@ -59,7 +60,8 @@ def _load_raw(path: Path) -> dict:
     return data
 
 
-def record_install(install_path: str, *, version: str, build_type: str, path: Path | None = None) -> None:
+def record_install(install_path: str, *, version: str, build_type: str, hlmod_version: str | None = None,
+                   path: Path | None = None) -> None:
     """Adds or updates one install entry, keyed by its resolved absolute path."""
     resolved = str(Path(install_path).resolve())
     reg_path = path or registry_path()
@@ -72,6 +74,8 @@ def record_install(install_path: str, *, version: str, build_type: str, path: Pa
         "build_type": build_type,
         "installed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
+    if hlmod_version:
+        data["installs"][resolved]["hlmod_version"] = hlmod_version
     tmp_path = reg_path.with_suffix(reg_path.suffix + ".tmp")
     with tmp_path.open("w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, sort_keys=True)
@@ -85,6 +89,7 @@ class Install:
     version: str
     build_type: str
     installed_at: str
+    hlmod_version: str | None = None
 
 
 def list_installs(path: Path | None = None) -> list[Install]:
@@ -100,6 +105,7 @@ def list_installs(path: Path | None = None) -> list[Install]:
             version=entry.get("version", "unknown"),
             build_type=entry.get("build_type", "unknown"),
             installed_at=entry.get("installed_at", "unknown"),
+            hlmod_version=entry.get("hlmod_version") if isinstance(entry.get("hlmod_version"), str) else None,
         ))
     result.sort(key=lambda i: i.installed_at, reverse=True)
     return result

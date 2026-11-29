@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import registry
+from .installer import read_runtime_version
 from .modinstall import ModInstallError, install_mod, list_mods, remove_mod
 from .pack import PackError, pack
 from .registry import Install
@@ -72,10 +73,17 @@ def cmd_pack(args: argparse.Namespace) -> int:
     return 0
 
 
+def install_hlmod_version(explicit: str | None, target: Install) -> str | None:
+    """The hlmod version to check requirements against: `--hlmod-version`, else what the install's own
+    runtime reports, else the version recorded at install time, else None (`hlmod>=` is then unchecked)."""
+    return explicit or read_runtime_version(target.path) or target.hlmod_version
+
+
 @_with_install
 def cmd_install_mod(args: argparse.Namespace, target: Install) -> int:
     try:
-        result = install_mod(args.source, target.mods_dir, force=args.force, hlmod_version=args.hlmod_version)
+        result = install_mod(args.source, target.mods_dir, force=args.force,
+                             hlmod_version=install_hlmod_version(args.hlmod_version, target))
     except ModInstallError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
@@ -134,14 +142,14 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]") 
     pack_parser.add_argument("--install-after", action="store_true",
                              help="Install the packed archive into --install (or the only registered install) afterwards")
     pack_parser.add_argument("--force", action="store_true", help="With --install-after: replace a different installed version")
-    pack_parser.add_argument("--hlmod-version", help="With --install-after: the install's hlmod version, to check `hlmod>=...`")
+    pack_parser.add_argument("--hlmod-version", help="With --install-after: the install's hlmod version, to check `hlmod>=...` (default: read from the install)")
     pack_parser.set_defaults(func=cmd_pack)
 
     install_parser = subparsers.add_parser("install-mod", help="Install a packed mod (archive, unpacked archive or project dir)")
     install_parser.add_argument("source", type=Path, help="A .hlmod.zip archive, or a directory")
     install_parser.add_argument("--install", help=selector_help)
     install_parser.add_argument("--force", action="store_true", help="Replace an installed mod of a different version")
-    install_parser.add_argument("--hlmod-version", help="The install's hlmod version, to check a `hlmod>=...` requirement")
+    install_parser.add_argument("--hlmod-version", help="The install's hlmod version for `hlmod>=...` requirements (default: read from the install)")
     install_parser.set_defaults(func=cmd_install_mod)
 
     list_parser = subparsers.add_parser("list-mods", help="List the mods in an install's mods/ directory")

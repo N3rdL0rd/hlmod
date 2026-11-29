@@ -37,6 +37,15 @@ class RecordInstallTests(unittest.TestCase):
                 self.assertEqual(installs[0].version, "abc123")
                 self.assertEqual(installs[0].build_type, "Linux-gcc-Release")
 
+    def test_hlmod_version_is_recorded_and_optional(self):
+        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as game_dir:
+            reg_path = Path(d) / "installs.json"
+            registry.record_install(game_dir, version="abc", build_type="Linux-gcc-Release", path=reg_path)
+            self.assertIsNone(registry.list_installs(reg_path)[0].hlmod_version)
+            registry.record_install(game_dir, version="abc", build_type="Linux-gcc-Release", hlmod_version="0.1.0",
+                                    path=reg_path)
+            self.assertEqual(registry.list_installs(reg_path)[0].hlmod_version, "0.1.0")
+
     def test_updating_an_existing_install_overwrites_its_entry(self):
         with tempfile.TemporaryDirectory() as d:
             reg_path = Path(d) / "installs.json"

@@ -12,9 +12,9 @@ import json
 import re
 from pathlib import Path
 
+from .modid import DIGIT_PREFIX, slugify
 from .registry import Install
 
-_SLUG_RE = re.compile(r"[^a-zA-Z0-9_]")
 TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
 DEFAULT_TEMPLATE = "basic"
 TEMPLATE_HELP = {
@@ -28,15 +28,6 @@ TEMPLATE_HELP = {
 # Templates that use the Dead Cells stubs and so launch the game's own bytecode file.
 _DEAD_CELLS = {"weapon", "data", "menu", "patch", "hook"}
 _TOKEN_RE = re.compile(r"\{(mod_id|MOD_ID|mod_title|item_id|run_command|install_path|output_dir|launcher|game_file|common)\}")
-
-
-def slugify(name: str) -> str:
-    slug = _SLUG_RE.sub("_", name).strip("_")
-    if not slug:
-        raise ValueError(f"{name!r} does not contain a usable identifier")
-    if slug[0].isdigit():
-        slug = f"_{slug}"
-    return slug
 
 
 def template_names() -> list[str]:
@@ -60,12 +51,19 @@ def run_command(template: str, mod_id: str, install: Install, output_dir: Path) 
     return f'cd "{install.path}" && HLMOD_EXTRA_MODS="{output_dir}" ./{launcher} {game_file}'
 
 
+def _title(mod_id: str) -> str:
+    """A display name from the id (`my_mod` -> `My Mod`); the digit prefix added by `slugify` is not shown."""
+    if mod_id.startswith(DIGIT_PREFIX) and mod_id[len(DIGIT_PREFIX):][:1].isdigit():
+        mod_id = mod_id[len(DIGIT_PREFIX):]
+    return mod_id.replace("_", " ").strip().title() or mod_id
+
+
 def _tokens(template: str, mod_id: str, install: Install, output_dir: Path) -> dict[str, str]:
     windows = install.build_type.startswith("Windows")
     return {
         "mod_id": mod_id,
         "MOD_ID": mod_id.upper(),
-        "mod_title": mod_id.replace("_", " ").strip().title() or mod_id,
+        "mod_title": _title(mod_id),
         "item_id": _item_id(mod_id),
         "run_command": run_command(template, mod_id, install, output_dir),
         "install_path": install.path,

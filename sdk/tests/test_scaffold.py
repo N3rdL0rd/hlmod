@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from hlmod_sdk.modid import id_problem
 from hlmod_sdk.registry import Install
 from hlmod_sdk.scaffold import scaffold, slugify
 
@@ -14,7 +15,20 @@ class SlugifyTests(unittest.TestCase):
         self.assertEqual(slugify("My Cool Mod!"), "My_Cool_Mod")
 
     def test_leading_digit_gets_prefixed(self):
-        self.assertEqual(slugify("2fast"), "_2fast")
+        self.assertEqual(slugify("2fast"), "m_2fast")
+        self.assertEqual(slugify("3cool"), "m_3cool")
+
+    def test_leading_and_trailing_underscores_are_dropped(self):
+        self.assertEqual(slugify("_hidden_"), "hidden")
+        self.assertEqual(slugify("__3x"), "m_3x")
+
+    def test_keywords_and_reserved_ids_get_a_suffix(self):
+        self.assertEqual(slugify("class"), "class_mod")
+        self.assertEqual(slugify("hlmod"), "hlmod_mod")
+
+    def test_result_is_always_a_loadable_id(self):
+        for name in ("3cool", "My Mod", "_x", "9", "a-b", "pass"):
+            self.assertIsNone(id_problem(slugify(name)), name)
 
     def test_empty_result_raises(self):
         with self.assertRaises(ValueError):

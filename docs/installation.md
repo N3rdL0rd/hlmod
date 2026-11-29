@@ -15,7 +15,7 @@ Point it at your game's install directory (the folder with the game's main execu
 1. Resolves the version. "Nightly (latest)" is the newest successful nightly build of `main`; "Custom" asks for a full git commit hash (a short hash does not match). If no successful build exists for the commit, the installer reports "Failed to find successful build!".
 2. Downloads the build for your build type and extracts it into a new `hlmod/` subdirectory of the game folder.
 3. Applies the tweaks (see [Tweaks](#tweaks)), writes the launch script and seeds `mods/` with the base framework mods (see [What ends up on disk](#what-ends-up-on-disk)).
-4. Records the install in a small per-user registry so `hlmod-sdk new` and `hlmod-sdk list` can find it later. If recording fails, the install still succeeds.
+4. Records the install, with the hlmod version the installed runtime reports, in a small per-user registry so `hlmod-sdk new` and `hlmod-sdk list` can find it later. If recording fails, the install still succeeds.
 
 Cancel stops the download or extraction promptly. A half-extracted `hlmod/` directory stays on disk and is not cleaned up.
 

@@ -176,7 +176,7 @@ def _check_version_constraints(root, fixture, args) -> None:
             shutil.copy2(root / "mods" / name, mods / name)
         shutil.copytree(root / "mods/modcore", mods / "modcore", ignore=shutil.ignore_patterns("__pycache__"))
         sources = {
-            "vlib": ('{"id": "vlib", "version": "0.2.0", "dependencies": ["modcore>=0.2", "hlmod>=0.0.1a"]}', ""),
+            "vlib": ('{"id": "vlib", "version": "0.2.0", "dependencies": ["modcore>=0.2", "hlmod>=0.0.1"]}', ""),
             "needy": ('{"id": "needy", "dependencies": ["vlib>=0.5"]}', 'print("NEEDY_LOADED", flush=True)\n'),
             "needy_child": ('{"id": "needy_child", "dependencies": ["needy"]}', 'print("CHILD_LOADED", flush=True)\n'),
             "vopt": ('{"id": "vopt", "dependencies": ["?vlib>=0.1,<1", "?absent_mod>=1"]}', ""),

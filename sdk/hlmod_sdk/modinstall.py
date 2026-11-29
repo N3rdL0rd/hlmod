@@ -128,7 +128,7 @@ def check_requirements(mods_dir: Path, manifest: dict[str, Any], hlmod_version: 
     constraint = manifest.get("hlmod", "")
     if constraint and hlmod_version is None:
         notes.append(f"hlmod{constraint} is not checked: the hlmod version of this install is unknown "
-                     f"(pass --hlmod-version)")
+                     f"(pass --hlmod-version, or reinstall hlmod to record it)")
     before = _simulate([item for item in found], hlmod_version)
     after = _simulate(others + [new], hlmod_version)
     previously_skipped = {(entry["id"], entry["name"]) for entry in before["skipped"]}

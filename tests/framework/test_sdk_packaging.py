@@ -67,6 +67,19 @@ class ValidationTests(Workspace):
             inspect_project(directory, **kwargs)
         return caught.exception.problems
 
+    def test_ids_the_loader_would_skip_are_rejected_with_the_reason(self):
+        for mod_id, expected in (("_hidden", "starts with an underscore"), ("3cool", "starting with a letter"),
+                                 ("class", "Python keyword"), ("hlmod", "reserved")):
+            directory = self.root / f"id_{mod_id}"
+            write(directory / "holder.py", mod_source(mod_id))
+            self.assertIn(expected, "\n".join(self.problems(directory)), mod_id)
+
+    def test_underscore_module_file_is_reported_instead_of_silently_ignored(self):
+        directory = self.root / "hidden"
+        write(directory / "_hidden.py", mod_source("_hidden"))
+        text = "\n".join(self.problems(directory))
+        self.assertIn("_hidden.py: the loader skips modules whose names start with '_'", text)
+
     def test_reports_all_problems_at_once(self):
         directory = self.root / "bad"
         write(directory / "_Bad-Name.py", "")  # ignored by the loader (leading underscore)
@@ -193,15 +206,15 @@ class PackTests(Workspace):
         directory = self.root / "p"
         write(directory / "demo.py",
               'MOD_INFO = {"id": "demo", "name": "Demo Mod", "version": "2.1.0rc1", "description": "d", '
-              '"authors": ["A", "B"], "license": "MIT", "dependencies": ["dcmod>=0.2", "?extra", "hlmod>=0.0.1a,<1"]}\n')
+              '"authors": ["A", "B"], "license": "MIT", "dependencies": ["dcmod>=0.2", "?extra", "hlmod>=0.1.0,<1"]}\n')
         digest = "ab" * 32
         result = pack(directory, self.root / "demo.zip", builds=[digest])
         manifest = result.manifest
         self.assertEqual((manifest["name"], manifest["description"], manifest["authors"], manifest["license"]),
                          ("Demo Mod", "d", ["A", "B"], "MIT"))
-        self.assertEqual(manifest["hlmod"], ">=0.0.1a,<1")
+        self.assertEqual(manifest["hlmod"], ">=0.1.0,<1")
         self.assertEqual(manifest["builds"], [digest])
-        self.assertEqual(manifest["dependencies"], ["dcmod>=0.2", "?extra", "hlmod>=0.0.1a,<1"])
+        self.assertEqual(manifest["dependencies"], ["dcmod>=0.2", "?extra", "hlmod>=0.1.0,<1"])
         with self.assertRaisesRegex(PackError, "sha256"):
             pack(directory, self.root / "x.zip", builds=["nothex"])
 
@@ -293,8 +306,8 @@ class InstallTests(Workspace):
 
     def test_hlmod_constraint(self):
         archive = self.archive("hl", dependencies=["hlmod>=0.1"])
-        with self.assertRaisesRegex(ModInstallError, "needs hlmod>=0.1 but hlmod 0.0.1a is installed"):
-            install_mod(archive, self.mods, hlmod_version="0.0.1a")
+        with self.assertRaisesRegex(ModInstallError, "needs hlmod>=0.1 but hlmod 0.0.9 is installed"):
+            install_mod(archive, self.mods, hlmod_version="0.0.9")
         result = install_mod(archive, self.mods, hlmod_version="0.2")
         self.assertEqual(result.notes, [])
         result = install_mod(archive, self.mods, force=True)
@@ -502,6 +515,47 @@ class CliTests(Workspace):
         code, _, err = self.run_cli("install-mod", str(self.archive()))
         self.assertEqual(code, 1)
         self.assertIn("no hlmod installs are registered", err)
+
+    def test_new_prefixes_a_digit_name_and_prints_the_id(self):
+        out_dir = self.root / "cool"
+        code, out, err = self.run_cli("new", "3cool", "--dir", str(out_dir))
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("Mod id: m_3cool", out)
+        self.assertTrue((out_dir / "m_3cool.py").is_file())
+        code, out, err = self.run_cli("pack", str(out_dir), "-o", str(self.root / "cool.zip"))
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertIn("Packed m_3cool", out)
+
+    def test_new_rejects_a_name_without_usable_characters(self):
+        code, _, err = self.run_cli("new", "!!!", "--dir", str(self.root / "bang"))
+        self.assertEqual(code, 1)
+        self.assertIn("does not contain a usable identifier", err)
+
+    @unittest.skipIf(os.name == "nt", "the fake launcher is a shell script")
+    def test_install_mod_checks_hlmod_against_the_runtime_of_the_install(self):
+        launcher = write(self.game / "run_hlmod.sh", '#!/bin/sh\n[ "$1" = "--hlmod-version" ] && echo 0.1.0\n')
+        launcher.chmod(0o755)
+        archive = self.archive("needs_new", dependencies=["hlmod>=0.2"])
+        code, _, err = self.run_cli("install-mod", str(archive))
+        self.assertEqual(code, 1)
+        self.assertIn("needs hlmod>=0.2 but hlmod 0.1.0 is installed", err)
+        ok = self.archive("needs_old", dependencies=["hlmod>=0.0.1"])
+        code, _, err = self.run_cli("install-mod", str(ok))
+        self.assertEqual((code, err), (0, ""))
+        code, _, err = self.run_cli("install-mod", str(archive), "--hlmod-version", "0.3")
+        self.assertEqual((code, err), (0, ""))
+
+    def test_install_mod_falls_back_to_the_recorded_version_then_to_a_note(self):
+        archive = self.archive("needs_new", dependencies=["hlmod>=0.2"])
+        code, _, err = self.run_cli("install-mod", str(archive))
+        self.assertEqual(code, 0)
+        self.assertIn("not checked", err)
+        self.registry_file.write_text(json.dumps({"schema_version": 1, "installs": {
+            str(self.game): {"mods_dir": str(self.mods), "version": "abc", "build_type": "Linux-gcc-Release",
+                             "hlmod_version": "0.1.0", "installed_at": "2025-01-01T00:00:00+00:00"}}}))
+        code, _, err = self.run_cli("install-mod", str(self.archive("needs_newer", dependencies=["hlmod>=0.2"])))
+        self.assertEqual(code, 1)
+        self.assertIn("hlmod 0.1.0 is installed", err)
 
     def test_new_accepts_template_and_rejects_unknown(self):
         out_dir = self.root / "hooked"

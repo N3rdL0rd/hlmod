@@ -23,7 +23,9 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(keys, sorted(keys))
         self.assertEqual(len(set(keys)), len(keys))
         self.assertEqual(sorter.parse_version("1.0"), sorter.parse_version("1"))
-        self.assertLess(sorter.parse_version("0.0.1a"), sorter.parse_version("0.0.1"))  # hlmod's own version string
+        self.assertLess(sorter.parse_version("0.0.1a"), sorter.parse_version("0.0.1"))  # pre-releases sort first
+        self.assertLess(sorter.parse_version("0.0.1"), sorter.parse_version("0.1.0"))  # hlmod's release version
+        self.assertLess(sorter.parse_version("0.1.0a1"), sorter.parse_version("0.1.0"))
         self.assertLess(sorter.parse_version("1.9"), sorter.parse_version("1.10"))
 
     def test_invalid_versions(self):
@@ -73,7 +75,7 @@ class ResolveTests(unittest.TestCase):
             info["enabled"] = False
         (self.mods / f"{name}.py").write_text(f"MOD_INFO = {info!r}\n", encoding="utf-8")
 
-    def resolve(self, hlmod_version="0.0.1a"):
+    def resolve(self, hlmod_version="0.1.0"):
         with contextlib.redirect_stdout(io.StringIO()):
             return sorter.resolve_mod_order(str(self.mods), hlmod_version)
 
@@ -86,13 +88,13 @@ class ResolveTests(unittest.TestCase):
     def test_compatible_versions_resolve_in_order(self):
         self.mod("modcore", version="0.2.0")
         self.mod("dcmod", version="0.2.0", dependencies=["modcore>=0.2"])
-        self.mod("app", version="1.0", dependencies=["dcmod>=0.2,<1", "hlmod>=0.0.1a", "modcore~=0.2"])
+        self.mod("app", version="1.0", dependencies=["dcmod>=0.2,<1", "hlmod>=0.0.1", "modcore~=0.2"])
         result = self.resolve()
         self.assertEqual(result["status"], "ok")
         self.assertEqual(self.ids(result), ["modcore", "dcmod", "app"])
         self.assertEqual(result["report"], "")
         app = result["order"][2]
-        self.assertEqual(app["resolved"], {"dcmod": "0.2.0", "hlmod": "0.0.1a", "modcore": "0.2.0"})
+        self.assertEqual(app["resolved"], {"dcmod": "0.2.0", "hlmod": "0.1.0", "modcore": "0.2.0"})
         self.assertEqual(app["version"], "1.0")
         self.assertEqual(app["dependencies"], ["dcmod", "modcore"])
 
@@ -208,12 +210,14 @@ class ResolveTests(unittest.TestCase):
         self.mod("other")
         result = self.resolve()
         self.assertEqual(result["status"], "error")
-        self.assertIn("hlmod>=9 but hlmod 0.0.1a is installed", result["message"])
+        self.assertIn("hlmod>=9 but hlmod 0.1.0 is installed", result["message"])
         self.assertIn("modcore", result["message"])
 
     def test_hlmod_pseudo_dependency_and_unknown_runtime(self):
         self.mod("needs_runtime", dependencies=["hlmod>=0.0.1"])
         self.assertEqual(self.ids(self.resolve("0.1.0")), ["needs_runtime"])
+        self.mod("needs_new", dependencies=["hlmod>=0.2"])
+        self.assertEqual(self.skipped(self.resolve("0.1.0"))["needs_new"]["id"], "needs_new")
         skipped = self.skipped(self.resolve("0.0.1a"))
         self.assertIn("update hlmod", skipped["needs_runtime"]["reasons"][0])
         skipped = self.skipped(self.resolve(None))

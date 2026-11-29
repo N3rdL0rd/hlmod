@@ -7,7 +7,10 @@ and `hlmod-sdk install` share one implementation instead of drifting apart.
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import subprocess
+import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from enum import Enum, auto
@@ -275,6 +278,36 @@ def detect_tweaks(directory: str) -> list[Tweak]:
     return tweaks
 
 
+_VERSION_LINE_RE = re.compile(r"[0-9]+(?:\.[0-9]+)*(?:[A-Za-z][0-9A-Za-z.+-]*)?")
+VERSION_TIMEOUT = 20
+
+
+def read_runtime_version(directory: str, timeout: float = VERSION_TIMEOUT) -> Optional[str]:
+    """The hlmod version of the install in `directory`, from `<launcher> --hlmod-version`, or None.
+
+    The flag is answered before Python or any game file is touched, so it needs no game and exits at
+    once. It runs through the install's launcher (`run_hlmod.sh` / `run_hlmod.bat`) because the launcher
+    sets up the library path and PYTHONHOME the executable needs to start at all. The command runs in an
+    empty temporary directory so a runtime that predates the flag cannot find a game to start; its
+    output is then not a version line and None is returned."""
+    launcher = "run_hlmod.bat" if os.name == "nt" else "run_hlmod.sh"
+    path = os.path.join(directory, launcher)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with tempfile.TemporaryDirectory(prefix="hlmod-version-") as scratch:
+            result = subprocess.run([path, "--hlmod-version"], cwd=scratch, capture_output=True, text=True,
+                                    timeout=timeout, stdin=subprocess.DEVNULL, errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if lines and _VERSION_LINE_RE.fullmatch(lines[-1]):
+        return lines[-1]
+    return None
+
+
 def install_files(directory: str, extract_dir: str, tweaks: list[Tweak]) -> None:
     # Only touch the specific framework-managed paths below; anything else a
     # user has placed in mods/ (their own or third-party mods) is left
@@ -366,7 +399,8 @@ def install(
     install_files(directory, extract_dir, resolved_tweaks)
 
     try:
-        record_install(directory, version=resolved_version, build_type=build_type)
+        record_install(directory, version=resolved_version, build_type=build_type,
+                       hlmod_version=read_runtime_version(directory))
     except OSError:
         pass  # Recording the install is best-effort; a failed install would already have raised.
 

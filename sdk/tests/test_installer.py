@@ -11,6 +11,36 @@ import requests
 from hlmod_sdk import installer
 
 
+@unittest.skipIf(os.name == "nt", "the fake launcher is a shell script")
+class RuntimeVersionTests(unittest.TestCase):
+    def launcher(self, body):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "run_hlmod.sh"
+        path.write_text("#!/bin/sh\n" + body)
+        path.chmod(0o755)
+        return directory.name
+
+    def test_reads_the_last_line_of_the_flag_output(self):
+        game = self.launcher('[ "$1" = "--hlmod-version" ] && echo 0.1.0\n')
+        self.assertEqual(installer.read_runtime_version(game), "0.1.0")
+
+    def test_prerelease_version_is_accepted(self):
+        game = self.launcher("echo 0.2.0rc1\n")
+        self.assertEqual(installer.read_runtime_version(game), "0.2.0rc1")
+
+    def test_runtime_without_the_flag_gives_none(self):
+        # an older runtime prints its usage text and exits 1
+        game = self.launcher("echo 'HL/JIT 1.15.0'; echo '  Usage: hl <file>'; exit 1\n")
+        self.assertIsNone(installer.read_runtime_version(game))
+        self.assertIsNone(installer.read_runtime_version(self.launcher("echo not-a-version\n")))
+
+    def test_missing_launcher_and_hung_launcher_give_none(self):
+        with tempfile.TemporaryDirectory() as empty:
+            self.assertIsNone(installer.read_runtime_version(empty))
+        self.assertIsNone(installer.read_runtime_version(self.launcher("sleep 5\n"), timeout=0.2))
+
+
 class RunSelectionTests(unittest.TestCase):
     def test_picks_first_successful_match_not_last(self):
         callbacks = installer.InstallCallbacks()

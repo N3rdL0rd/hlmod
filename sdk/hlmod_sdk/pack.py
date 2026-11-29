@@ -18,7 +18,6 @@ import ast
 import fnmatch
 import hashlib
 import json
-import keyword
 import os
 import re
 import tempfile
@@ -28,14 +27,12 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .modid import id_problem
 from ._tools import ToolError, isolated_sorter, pak_module, patch_format
 
 MANIFEST_NAME = "hlmod-mod.json"
 MANIFEST_SCHEMA = 1
 ARCHIVE_SUFFIX = ".hlmod.zip"
-# The loader skips names starting with `_` and the `stubs` directory, and `hlmod` is the runtime's own id.
-SLUG_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
-RESERVED_IDS = {"hlmod", "stubs"}
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _ZIP_DATE = (1980, 1, 1, 0, 0, 0)  # fixed so packing the same files twice gives the same bytes
 
@@ -87,11 +84,14 @@ def _find_candidates(directory: Path, sorter: Any, problems: list[str]) -> list[
     """Mods in `directory`: `(name, source file, info)`, found the way the loader finds them."""
     found = []
     entries: list[tuple[str, Path]] = []
+    skipped: list[Path] = []  # `_name` entries: the loader never looks at them
     if (directory / "__init__.py").is_file():
         entries.append((directory.name, directory / "__init__.py"))  # the package directory itself
     else:
         for entry in sorted(directory.iterdir()):
             if entry.name.startswith(("_", ".")) or entry.name == "stubs":
+                if entry.name.startswith("_") and not entry.name.startswith("__"):
+                    skipped.append(entry)
                 continue
             if entry.is_dir() and (entry / "__init__.py").is_file():
                 entries.append((entry.name, entry / "__init__.py"))
@@ -105,6 +105,17 @@ def _find_candidates(directory: Path, sorter: Any, problems: list[str]) -> list[
             continue
         if info is not None:
             found.append((name, source, info))
+    for entry in skipped:
+        source = entry / "__init__.py" if entry.is_dir() else entry
+        if source.suffix != ".py" or not source.is_file():
+            continue
+        try:
+            has_info = sorter.get_mod_info(source) is not None
+        except (ValueError, SyntaxError, UnicodeDecodeError):
+            continue
+        if has_info:
+            problems.append(f"{entry.name}: the loader skips modules whose names start with '_'; "
+                            f"rename it (and MOD_INFO.id) to start with a letter")
     return found
 
 
@@ -159,11 +170,9 @@ def _validate(root: Path, name: str, source: Path, info: dict[str, Any], sorter:
               builds: list[str], mods_dir: Any, problems: list[str], warnings: list[str]) -> Project:
     mod_id = info["id"]
     package = source.name == "__init__.py"
-    if not SLUG_RE.match(mod_id) or keyword.iskeyword(mod_id):
-        problems.append(f"MOD_INFO.id {mod_id!r} is not a valid id: use letters, digits and underscores, "
-                        f"starting with a letter (it is also the Python module name)")
-    if mod_id in RESERVED_IDS:
-        problems.append(f"MOD_INFO.id {mod_id!r} is reserved")
+    problem = id_problem(mod_id)
+    if problem:
+        problems.append(f"MOD_INFO.id {mod_id!r} {problem}")
     if mod_id != name:
         problems.append(f"MOD_INFO.id {mod_id!r} must match the {'package directory' if package else 'module file'} "
                         f"name {name!r}")
@@ -336,8 +345,9 @@ def validate_manifest(manifest: Any) -> list[str]:
     if manifest.get("schema_version") != MANIFEST_SCHEMA:
         problems.append(f"unsupported manifest schema_version {manifest.get('schema_version')!r} (expected {MANIFEST_SCHEMA})")
     mod_id = manifest.get("id")
-    if not isinstance(mod_id, str) or not SLUG_RE.match(mod_id) or mod_id in RESERVED_IDS:
-        problems.append(f"manifest id {mod_id!r} is not a valid mod id")
+    problem = id_problem(mod_id)
+    if problem:
+        problems.append(f"manifest id {mod_id!r} {problem}")
     kind = manifest.get("kind")
     if kind not in ("file", "package"):
         problems.append(f"manifest kind must be 'file' or 'package', not {kind!r}")

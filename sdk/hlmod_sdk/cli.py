@@ -18,6 +18,7 @@ from .installer import (
 from . import finder
 from .registry import find_install, list_installs
 from . import modcmd
+from .modid import slugify
 from .scaffold import DEFAULT_TEMPLATE, TEMPLATE_HELP, scaffold
 
 
@@ -76,7 +77,8 @@ def cmd_list(args: argparse.Namespace) -> int:
         return 1
     for index, entry in enumerate(installs, start=1):
         print(f"{index}. {entry.path}")
-        print(f"   build: {entry.build_type}  version: {entry.version[:7]}  installed: {entry.installed_at}")
+        hlmod_version = f"hlmod {entry.hlmod_version}  " if entry.hlmod_version else ""
+        print(f"   {hlmod_version}build: {entry.build_type}  commit: {entry.version[:7]}  installed: {entry.installed_at}")
     return 0
 
 
@@ -108,6 +110,11 @@ def cmd_new(args: argparse.Namespace) -> int:
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
+    mod_id = slugify(args.name)
+    if mod_id != args.name:
+        print(f"Mod id: {mod_id} (from {args.name!r}; an id must start with a letter and use only letters, digits and _)")
+    else:
+        print(f"Mod id: {mod_id}")
     print(f"Created mod project for {target.path} in {output_dir}:")
     for path in written:
         print(f"  {path}")
