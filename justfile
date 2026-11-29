@@ -129,16 +129,17 @@ hlsteam-win-copy:
 
 hlchroma:
     #!cmd.exe /C
-    # windows only!
+    # windows only! Release: a Debug build imports VCRUNTIME140D.dll and
+    # ucrtbased.dll, which no user machine has, so the hdll fails to load.
     rm -Rf hlchroma/build
-    cd hlchroma && mkdir build && cd build && cmake -G "Ninja" .. && cmake --build . --parallel && cd ..\..\
-    cp hlchroma\build\chroma.hdll hdll\
+    cd hlchroma && mkdir build && cd build && cmake -G "Ninja" -DCMAKE_BUILD_TYPE=Release .. && cmake --build . --parallel && cd ..\..\
+    cp hlchroma\build\bin\chroma.hdll hdll\
 
 hldiscord:
     #!cmd.exe /C
     rm -Rf hldiscord/build
-    cd hldiscord && mkdir build && cd build && cmake -G "Ninja" .. && cmake --build . --parallel && cd ..\..\
-    cp hldiscord\build\discord.hdll hdll\
+    cd hldiscord && mkdir build && cd build && cmake -G "Ninja" -DCMAKE_BUILD_TYPE=Release .. && cmake --build . --parallel && cd ..\..\
+    cp hldiscord\build\bin\discord.hdll hdll\
 
 
 pull:
