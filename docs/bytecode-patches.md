@@ -14,36 +14,23 @@ copy of `hlboot.dat` with [crashlink](https://github.com/N3rdL0rd/crashlink)
 and runs the game from the copy. The original file is never touched, and hlmod
 keeps reporting the **original** hash for game detection.
 
-## Case study: the Panchaku lag spike (Dead Cells)
+## Worked example: the Delayer fix (Dead Cells)
 
-**Symptom.** A hitch at the end of the Panchaku combo, worse on slower machines.
+Dead Cells' `libs.Delayer.addF` pushes each new delayed task and then re-sorts
+the entire pending queue with a closure-compared merge sort. A combo strike
+that schedules hundreds of delayed checks pays for a full sort on every add,
+which shows up as a hitch.
 
-**Finding it.** A frame-time probe (a mod hooking `Boot.update` plus the
-weapon's `onExecute`) showed the hitch was not disk loading and not damage code:
-only strikes 7 and 8 of the ten-strike combo were slow (15-30 ms against about 1 ms),
-and all of that time was inside `libs.Delayer.addF`, called 300-450 times in one
-strike.
+The `addF` section of `mods/dcmod/patches/delayer.hlpatch` keeps the push and
+replaces the sort with a native insertion into the already-sorted queue, which
+gives the same order as the stable sort. A Python hook doing the same insertion
+would be only about 3x faster, because the interpreter overhead per call
+approaches the cost it removes; a patch removes it.
 
-**Cause.** Those strikes schedule six delayed area checks for *every* opponent on
-the team (no range limit). `addF` pushed each new task and then re-sorted the
-entire pending queue with a closure-compared merge sort, so every one of those
-hundreds of adds paid for a full sort.
-
-**Fix.** the `addF` section of `mods/dcmod/patches/delayer.hlpatch` keeps the push and replaces the
-sort with a native insertion. The queue is already sorted, so the resulting order
-is exactly what the stable sort produced (checked over 878 mixed inserts); those
-inserts took 2.6 ms against 143.9 ms, and the combo is smooth in play. A Python
-hook doing the same insertion was only about 3x faster, because interpreter
-overhead per call approaches the cost it removes.
-
-`addMs` and `addS` carry their own inlined copy of the same push-and-sort, so
-dcmod patches all three from one multi-section file, `dcmod.delayer` (sections
-`addF`, `addMs`, `addS`; see [several functions](#several-functions-in-one-file)); the
-latter two produce the same order as the originals and run about 30x faster
-(about 80 ms to 3 ms for 760 mixed inserts). dcmod ships them unconditionally, and all
-three apply or none does. The file replaces three single-function patches
-(`dcmod.delayer-addf`, `-addms`, `-adds`): their ids still name the sections, see
-[migration](#migrating-single-function-files).
+`addMs` and `addS` contain the same inlined push-and-sort, so dcmod patches all
+three from one multi-section file, `dcmod.delayer` (sections `addF`, `addMs`,
+`addS`; see [several functions](#several-functions-in-one-file)). The three
+apply together or not at all.
 
 ## The `.hlpatch` format
 
@@ -176,23 +163,10 @@ the file: a quarantine disables the file, all sections, at once.
 To combine existing files: `python3 tools/hlpatch.py merge a.hlpatch b.hlpatch c.hlpatch
 --id my.fix -o my.fix.hlpatch`. Each old id becomes the section's `aka:` and the last
 component of its target becomes its `name:`, so `[patches]` settings and `supersedes:`
-that use the old ids still work (`disable = ["dcmod.delayer-addf"]` now disables
+that use the old ids still work (`disable = ["dcmod.delayer-addf"]` disables
 just the `addF` section). `convert-split` goes the other way and gives back the
 original ids. Delete the old files after merging, or both define the same function
 and conflict.
-
-dcmod's `delayer-addf`/`-addms`/`-adds` became `dcmod.delayer`:
-
-| Old name (still accepted) | New names |
-|---|---|
-| `dcmod.delayer-addf` | `dcmod.delayer#1`, `dcmod.delayer#addF`, `dcmod.delayer:libs.Delayer.addF` |
-| `dcmod.delayer-addms` | `dcmod.delayer#2`, `dcmod.delayer#addMs`, `dcmod.delayer:libs.Delayer.addMs` |
-| `dcmod.delayer-adds` | `dcmod.delayer#3`, `dcmod.delayer#addS`, `dcmod.delayer:libs.Delayer.addS` |
-
-`dcmod.delayer` as a whole disables or supersedes all three. The patched function bodies
-are byte-identical to what the three old files produced. One difference: the group
-is atomic now, so if a game update changes one of the three functions, none of them is
-patched (before, the other two stayed patched).
 
 ## Op-level patches: `mode: edit`
 
@@ -258,7 +232,7 @@ function (`Lnn`, as `dump` shows). Inserted ops inherit the debug position of th
 op they sit next to.
 
 **Jumps stay consistent.** Jumps are kept as labels while editing, so inserting or
-deleting never shifts a target. A jump to an op you insert *before* now runs the
+deleting never shifts a target. A jump to an op you insert *before* runs the
 inserted ops first (so code before every `Ret` covers every path); a jump to the op
 after an `insert after` skips them; a jump to a deleted or replaced op goes to
 what replaces it (or follows it). A jump into the *middle* of a matched window is
@@ -301,8 +275,7 @@ before.
 
 ### Worked examples (Dead Cells)
 
-All three were verified with `tools/hlpatch.py check` against the Steam
-`hlboot.dat`; start any of them with `tools/hlpatch.py dump hlboot.dat <function>`.
+Start any of these with `tools/hlpatch.py dump hlboot.dat <function>`.
 
 **1. Change a constant.** `en.Hero.get_darknessCounterMax` computes `12 * 30.0`:
 
@@ -422,12 +395,10 @@ From a mod, `modcore._patches.report()` says what happened this launch and
 
 ## Where crashlink comes from
 
-crashlink is a git submodule at `vendor/crashlink` (tracking `main`). Installs
-get a copy (without its GUI) in `mods/_vendor/crashlink`; the patcher also honours
-`HLMOD_CRASHLINK=<dir containing the crashlink package>`.
+Installs include a copy of crashlink (without its GUI) in `mods/_vendor/crashlink`;
+the patcher also honours `HLMOD_CRASHLINK=<dir containing the crashlink package>`.
 
 ## Not (yet) possible
 
-Adding new functions and applying patches
-to bytecode already in memory (instead of a patched copy) are natural extensions; see
-the [roadmap](./roadmap.md).
+Adding new functions and applying patches to bytecode already in memory (instead of
+a patched copy) are not supported; see the [roadmap](./roadmap.md).
