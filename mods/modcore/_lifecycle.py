@@ -182,6 +182,9 @@ def load_mod(
             raise ModError(mod_id, "load", f"dependency {dependency!r} is not loaded")
         if required.state != "loaded":
             raise ModError(mod_id, "load", f"dependency {dependency!r} is {required.state}; possible cycle")
+    problems = _requirement_problems(requirements, dependencies, mod_id)
+    if problems:
+        raise ModError(mod_id, "load", "; ".join(problems))
     mod = Mod(mod_id, module_name, dependencies, version, tuple(requirements or ()), resolved)
     _mods[mod_id] = mod
     try:
@@ -268,15 +271,121 @@ def unload_mod(mod_id: str, *, cascade: bool = False) -> None:
         raise BaseExceptionGroup(f"Errors unloading mod {mod_id!r}", errors)
 
 
+def _sorter() -> ModuleType | None:
+    """The mod sorter that owns the constraint grammar: the embedded copy at runtime, else the source tree's."""
+    module = sys.modules.get("_hlmod_mod_sorter")
+    if module is None:
+        try:
+            module = import_module("mod_sorter")
+        except ImportError:
+            return None
+    return module
+
+
+def _hlmod_version() -> str | None:
+    runtime = sys.modules.get("hlmod")
+    version = getattr(runtime, "version", None)
+    return version if isinstance(version, str) and version else None
+
+
+def _loaded_version(dependency: str) -> tuple[bool, str | None]:
+    """(is it present, its version) for a loaded mod or the `hlmod` pseudo-dependency."""
+    mod = _mods.get(dependency)
+    if mod is not None:
+        return True, mod.version
+    if dependency == "hlmod":
+        return True, _hlmod_version()
+    return False, None
+
+
+def _requirement_problems(requirements, dependencies, mod_id: str, lookup=_loaded_version) -> list[str]:
+    """Every `requirements` entry not satisfied by the versions `lookup` reports.
+
+    Uses the sorter's own parser and matcher, so runtime checks accept exactly what startup accepts.
+    An optional requirement is checked only when its dependency is present and was linked as an
+    ordering dependency (the sorter does not link, and so never rejects, an incompatible one)."""
+    if not requirements:
+        return []
+    sorter = _sorter()
+    if sorter is None:
+        return ["cannot check version constraints: the mod sorter is unavailable"]
+    problems: list[str] = []
+    for raw in requirements:
+        try:
+            requirement = sorter.Requirement(raw)
+        except sorter.VersionError as error:
+            problems.append(str(error))
+            continue
+        name = requirement.id
+        if name == mod_id:
+            continue
+        present, version = lookup(name)
+        if not present:
+            if not requirement.optional:
+                problems.append(f"dependency {name!r} is not loaded")
+            continue
+        if (requirement.optional and name not in dependencies) or not requirement.specifiers:
+            continue
+        needs = f"but this mod needs {requirement.describe()}"
+        if version is None:
+            problems.append(f"dependency {name!r} declares no version, {needs}")
+            continue
+        try:
+            accepted = requirement.accepts(version)
+        except sorter.VersionError:
+            problems.append(f"dependency {name!r} has an unparseable version {version!r}, {needs}")
+            continue
+        if not accepted:
+            problems.append(f"dependency {name!r} is {version}, {needs}")
+    return problems
+
+
+def _current_manifest(mod: Mod) -> tuple[str | None, tuple[str, ...]]:
+    """(version, requirements) from the mod's MOD_INFO as it is on disk now; the loaded values if unreadable."""
+    sorter = _sorter()
+    module = sys.modules.get(mod.module_name)
+    origin = getattr(getattr(module, "__spec__", None), "origin", None)
+    if sorter is None or not isinstance(origin, str) or not origin.endswith(".py"):
+        return mod.version, mod.requirements
+    try:
+        info = sorter.get_mod_info(origin)
+    except (ValueError, SyntaxError) as error:
+        raise ModError(mod.id, "reload", f"MOD_INFO cannot be read: {error}") from error
+    if info is None or info.get("id") != mod.id:
+        return mod.version, mod.requirements
+    version = info.get("version")
+    return (version if isinstance(version, str) and version else None), tuple(info["dependencies"])
+
+
 def reload_mod(mod_id: str, *, cascade: bool = False) -> Mod:
-    """Reload managed namespaces; existing native instances retain their old code."""
+    """Reload managed namespaces; existing native instances retain their old code.
+
+    The MOD_INFO of every reloaded mod is re-read, and all version constraints are checked against
+    the post-reload versions before anything is unloaded."""
     order = _unload_order(mod_id, cascade)
     if any(mod.module_name == __package__ for mod in order):
         raise ModError(mod_id, "reload", "the framework cannot reload itself")
-    specs = [
-        (mod.id, mod.module_name, mod.dependencies, mod.version, mod.requirements, mod.resolved)
-        for mod in reversed(order)
-    ]
+    manifests = {mod.id: _current_manifest(mod) for mod in order}
+
+    def lookup(name: str) -> tuple[bool, str | None]:
+        if name in manifests:
+            return True, manifests[name][0]
+        return _loaded_version(name)
+
+    problems: list[str] = []
+    for mod in order:
+        prefix = "" if mod.id == mod_id else f"{mod.id!r} would break: "
+        for problem in _requirement_problems(manifests[mod.id][1], mod.dependencies, mod.id, lookup):
+            problems.append(prefix + problem)
+    if problems:
+        raise ModError(mod_id, "reload", "; ".join(problems) + " (nothing was unloaded)")
+    specs = []
+    for mod in reversed(order):
+        version, requirements = manifests[mod.id]
+        resolved = dict(mod.resolved)
+        for name in mod.dependencies:
+            resolved[name] = lookup(name)[1]
+        specs.append((mod.id, mod.module_name, mod.dependencies, version, requirements, resolved))
     unload_mod(mod_id, cascade=cascade)
     invalidate_caches()
     loaded: list[Mod] = []

@@ -50,7 +50,7 @@ Problems found at this stage (duplicate ids, missing or too-old dependencies, cy
 
 Mods are loaded in dependency order. Among independent mods the order is discovery order (alphabetical per directory, primary directory before `HLMOD_EXTRA_MODS` entries), so the same set of files always loads in the same sequence. Cycles are reported with the cycle path, `a -> b -> a`, and every mod on a cycle is skipped.
 
-The startup sort governs only the initial batch. `load_mod` can be called at runtime by any mod (for example a mod manager loading plugins on demand) and checks its own dependency preconditions.
+The startup sort governs only the initial batch. `load_mod` can be called at runtime by any mod (for example a mod manager loading plugins on demand) and checks its own dependency preconditions, including version constraints (see [Runtime loading and reloading](#runtime-loading-and-reloading)).
 
 ## Versions and dependencies
 
@@ -135,6 +135,19 @@ for skipped in modcore.skipped_mods():
 ```
 
 The REPL `mods` command lists both (see [the REPL](./repl.md)).
+
+### Runtime loading and reloading
+
+`load_mod` and `reload_mod` apply the same constraint grammar and matching as the startup sorter, against the versions currently loaded. A mod whose `requirements` are not met is not loaded; the `ModError` lists every unmet constraint:
+
+```
+Mod 'user' load: dependency 'heaps' is 0.4.0, but this mod needs heaps>=0.5; dependency 'ghost' is not loaded
+```
+
+- A missing non-optional dependency is `dependency 'x' is not loaded`; a dependency without a version under a constraint is `dependency 'x' declares no version, but this mod needs x>=1`.
+- `hlmod` constraints are checked against the runtime's version.
+- An optional requirement (`?name`) is checked only when that mod is loaded and is also passed in `dependencies`; an absent or unlinked one is ignored, as at startup.
+- `reload_mod` re-reads the mod's `MOD_INFO` (version and `dependencies`) from disk. With `cascade=True` it checks the reloaded mod's and every dependant's requirements against the post-reload versions *before* anything is unloaded, and refuses with `Mod 'heaps' reload: 'dcmod' would break: dependency 'heaps' is 0.6.0, but this mod needs heaps>=0.4,<0.6 (nothing was unloaded)`. Without `cascade`, a mod that others depend on is not reloaded at all (`required by ...`).
 
 ## The `Mod` object and its lifecycle
 

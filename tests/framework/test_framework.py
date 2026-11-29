@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "hlmod-hl" / "pytho
 
 from modcore import (
     Event, ModError, Registration, config, current_mod, finish_loading, load_all_stubs,
-    load_mod, mods_loaded, reload_mod, shutdown, shutting_down, unload_mod,
+    load_mod, mods, mods_loaded, reload_mod, shutdown, shutting_down, unload_mod,
 )
 from modcore._toml_writer import dumps as toml_dumps
 import stub_renderer
@@ -269,6 +269,63 @@ class LifecycleTests(unittest.TestCase):
         second = reload_mod("package")
         self.assertIsNot(second.module.child, child)
         self.assertIs(sys.modules["framework_shared"], self.shared)
+
+    def manifest(self, name, mod_id, version=None, dependencies=()):
+        info = {"id": mod_id, "dependencies": list(dependencies)}
+        if version:
+            info["version"] = version
+        self.write_module(name, f"MOD_INFO = {info!r}\n")
+
+    def test_load_checks_constraints_against_loaded_versions(self):
+        self.write_module("framework_base", "")
+        self.write_module("framework_other", "")
+        self.write_module("framework_user", "")
+        load_mod("heaps", "framework_base", version="0.4.0")
+        load_mod("plain", "framework_other")
+        with self.assertRaises(ModError) as caught:
+            load_mod("user", "framework_user", ("heaps",), requirements=["heaps>=0.5", "plain>=1", "ghost"])
+        self.assertEqual(
+            str(caught.exception),
+            "Mod 'user' load: dependency 'heaps' is 0.4.0, but this mod needs heaps>=0.5; "
+            "dependency 'plain' declares no version, but this mod needs plain>=1; "
+            "dependency 'ghost' is not loaded",
+        )
+        self.assertNotIn("user", [mod.id for mod in mods()])
+        self.assertNotIn("framework_user", sys.modules)
+        # Satisfied constraints, an absent optional one, and an optional one that was not linked all load.
+        load_mod("user", "framework_user", ("heaps",), requirements=["heaps>=0.4,<1", "?absent>=9", "?plain>=1"])
+
+    def test_linked_optional_dependency_is_checked(self):
+        self.write_module("framework_base", "")
+        self.write_module("framework_user", "")
+        load_mod("heaps", "framework_base", version="0.4.0")
+        with self.assertRaisesRegex(ModError, "dependency 'heaps' is 0.4.0, but this mod needs heaps>=0.5"):
+            load_mod("user", "framework_user", ("heaps",), requirements=["?heaps>=0.5"])
+
+    def test_cascade_reload_refuses_new_version_that_breaks_a_dependant(self):
+        self.manifest("framework_lib", "lib", "1.0")
+        self.manifest("framework_app", "app", "1.0", ["lib>=1,<2"])
+        load_mod("lib", "framework_lib", version="1.0")
+        load_mod("app", "framework_app", ("lib",), "1.0", ["lib>=1,<2"], {"lib": "1.0"})
+        self.manifest("framework_lib", "lib", "2.0")
+        with self.assertRaises(ModError) as caught:
+            reload_mod("lib", cascade=True)
+        self.assertEqual(
+            str(caught.exception),
+            "Mod 'lib' reload: 'app' would break: dependency 'lib' is 2.0, but this mod needs lib>=1,<2 "
+            "(nothing was unloaded)",
+        )
+        self.assertEqual([mod.id for mod in mods()], ["lib", "app"])
+        self.assertTrue(all(mod.state == "loaded" for mod in mods()))
+        self.assertEqual(mods()[0].version, "1.0")
+        # A compatible new version reloads and is recorded.
+        self.manifest("framework_lib", "lib", "1.5")
+        reload_mod("lib", cascade=True)
+        self.assertEqual([(mod.id, mod.version) for mod in mods()], [("lib", "1.5"), ("app", "1.0")])
+        self.assertEqual(mods()[1].resolved["lib"], "1.5")
+        # Without cascade a loaded dependant still blocks the reload outright.
+        with self.assertRaisesRegex(ModError, "required by app"):
+            reload_mod("lib")
 
 
 class StubLoadingTests(unittest.TestCase):
