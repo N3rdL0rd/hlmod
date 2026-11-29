@@ -7,6 +7,7 @@ needed once to build it and again by `show` to decompile.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
 import json
 import re
@@ -575,25 +576,30 @@ def _in_thread(work: Callable[[], str], timeout: float) -> str:
 
 
 def decompile(bytecode: Path, *, findex: int | None = None, tindex: int | None = None, timeout: float = 120.0,
-              mods_dirs: list[str] = ()) -> str:
-    """Pseudo-Haxe for one function (`findex`) or class (`tindex`) via crashlink's decompiler."""
+              mods_dirs: list[str] = (), full: bool = False) -> str:
+    """Pseudo-Haxe for one function (`findex`) or class (`tindex`) via crashlink's decompiler.
+
+    Unless `full`, calls to inline functions are not folded back (that pass first decompiles every inline
+    candidate of the whole program, about two thirds of the time to show one function)."""
     import_crashlink(mods_dirs)
 
     def work() -> str:
         from crashlink import decomp
         from crashlink.core import Bytecode, Obj
         from crashlink.pseudo import pseudo
+        from crashlink.decomp.inline_calls import collapsing_disabled
         sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
         code = Bytecode.from_path(str(bytecode))
-        if findex is not None:
-            for func in code.functions:
-                if func.findex.value == findex:
-                    return pseudo(decomp.IRFunction(code, func))
-            raise LookupError(f"f@{findex} is a native or does not exist: nothing to decompile")
-        definition = code.types[tindex].definition
-        if not isinstance(definition, Obj):
-            raise LookupError(f"t@{tindex} is not a class")
-        return decomp.IRClass(code, definition).pseudo(max_classes=1)
+        with contextlib.nullcontext() if full else collapsing_disabled():
+            if findex is not None:
+                for func in code.functions:
+                    if func.findex.value == findex:
+                        return pseudo(decomp.IRFunction(code, func))
+                raise LookupError(f"f@{findex} is a native or does not exist: nothing to decompile")
+            definition = code.types[tindex].definition
+            if not isinstance(definition, Obj):
+                raise LookupError(f"t@{tindex} is not a class")
+            return decomp.IRClass(code, definition).pseudo(max_classes=1)
 
     return _in_thread(work, timeout)
 
@@ -677,7 +683,7 @@ def cmd_find(args: argparse.Namespace) -> int:
                 print("\n--show: no function or class among the hits.", file=sys.stderr)
             else:
                 print("")
-                code = _print_decompiled(index, target, top, args.timeout)
+                code = _print_decompiled(index, target, top, args.timeout, args.full)
                 if code:
                     return code
         return 0 if found else 1
@@ -708,7 +714,7 @@ def resolve_function(index: Index, ref: str) -> Any:
     return rows[0]
 
 
-def _print_decompiled(index: Index, target: Target, hit: dict, timeout: float) -> int:
+def _print_decompiled(index: Index, target: Target, hit: dict, timeout: float, full: bool = False) -> int:
     if hit["kind"] == "function":
         findex, tindex = hit["findex"], None
         if hit["member_kind"] == "native":
@@ -721,7 +727,8 @@ def _print_decompiled(index: Index, target: Target, hit: dict, timeout: float) -
           f"(tens of seconds on a large game, limit {timeout:g}s)...", file=sys.stderr, flush=True)
     print(f"--- pseudo-Haxe for {label} (crashlink decompiler; output can be incomplete) ---", flush=True)
     try:
-        print(decompile(target.bytecode, findex=findex, tindex=tindex, timeout=timeout, mods_dirs=target.mods_dirs))
+        print(decompile(target.bytecode, findex=findex, tindex=tindex, timeout=timeout, mods_dirs=target.mods_dirs,
+                        full=full))
     except DecompileTimeout as error:
         return _fail(f"{error}. Raise --timeout, or look at the opcodes with crashlink's `disassemble_function`.")
     except CrashlinkUnavailable as error:
@@ -762,7 +769,7 @@ def cmd_show(args: argparse.Namespace) -> int:
             more = f", ... +{len(edges) - args.edges}" if len(edges) > args.edges else ""
             print(f"{label}: {len(edges)}" + (f"  ({', '.join(names)}{more})" if names else ""))
         print("")
-        return _print_decompiled(index, target, hit, args.timeout)
+        return _print_decompiled(index, target, hit, args.timeout, args.full)
 
 
 def add_arguments(subparsers: Any) -> None:
@@ -772,6 +779,9 @@ def add_arguments(subparsers: Any) -> None:
         p.add_argument("--bytecode", help="Path to the original bytecode (hlboot.dat, *.hl, *.dat); overrides --game's lookup")
         p.add_argument("--rebuild-index", action="store_true", help="Ignore the cached index and rebuild it")
         p.add_argument("--timeout", type=float, default=120.0, help="Decompilation time limit in seconds (default 120)")
+        p.add_argument("--full", action="store_true",
+                       help="Also fold copies of inline functions back into calls when decompiling "
+                            "(adds about 20 s on a large game)")
 
     find = subparsers.add_parser("find", help="Search a game's bytecode for functions, types, strings and fields",
                                  description="Search the bytecode of a game for what to hook. Case-insensitive substring by "

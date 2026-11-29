@@ -17,8 +17,10 @@ Statics live on the `$Class` companion type, constructors on `$Class` as
 from __future__ import annotations
 
 import builtins
+import gc
 import hashlib
 import importlib.util
+import inspect
 import json
 import keyword
 import os
@@ -60,30 +62,63 @@ def _crashlink_roots(env: dict, mods_dirs: Iterable[str]) -> list[Path]:
     return roots
 
 
+def _missing_api(module) -> str | None:
+    """What a crashlink copy lacks of the API the SDK needs (None when it is usable)."""
+    try:
+        from crashlink.core import Bytecode, RefKind, SourceKind, TargetKind, XrefIndex  # noqa: F401
+        import crashlink.decomp.inline_calls, crashlink.pseudo  # noqa: F401
+    except ImportError as error:
+        return str(error)
+    if not hasattr(XrefIndex, "add_function_refs"):
+        return "XrefIndex.add_function_refs"
+    if not hasattr(crashlink.decomp.inline_calls, "collapsing_disabled"):
+        return "decomp.inline_calls.collapsing_disabled"
+    if "function_visitor" not in inspect.signature(Bytecode.from_path).parameters:
+        return "Bytecode.from_path(function_visitor=...)"
+    return None
+
+
+def _unusable(module) -> "CrashlinkUnavailable":
+    return CrashlinkUnavailable(
+        f"The crashlink found at {Path(module.__file__).resolve().parent} is too old for hlmod-sdk "
+        f"(missing {_missing_api(module)}).\n"
+        "  The release on PyPI is older than the copy hlmod ships, so `pip install crashlink` does not help. Use one of:\n"
+        f"    - export {ENV_CRASHLINK}=<directory that contains hlmod's crashlink package> "
+        "(`vendor/crashlink` of an hlmod checkout)\n"
+        "    - reinstall hlmod into the game with `hlmod-sdk install` (without the no-base-mods tweak); "
+        "it installs mods/_vendor/crashlink, which is searched first\n"
+        "    - uninstall the old package: pip uninstall crashlink")
+
+
 def import_crashlink(mods_dirs: Iterable[str] = (), env: dict | None = None):
     """Imports crashlink from, in order: `$HLMOD_CRASHLINK`, an install's
-    `mods/_vendor`, the repository's vendored copy, an installed package."""
+    `mods/_vendor`, the repository's vendored copy, an installed package.
+    A copy that lacks the API the SDK uses (an old PyPI release) is rejected."""
     env = os.environ if env is None else env
-    if "crashlink" in sys.modules:
-        return sys.modules["crashlink"]
-    for root in _crashlink_roots(env, mods_dirs):
-        if (root / "crashlink" / "__init__.py").exists():
-            if str(root) not in sys.path:
-                sys.path.insert(0, str(root))
-            import crashlink
-            return crashlink
-    if importlib.util.find_spec("crashlink") is not None:
-        import crashlink
-        return crashlink
-    raise CrashlinkUnavailable(
-        "crashlink is needed to index a bytecode for the first time, but it was not found.\n"
-        f"  Looked in: ${ENV_CRASHLINK}, <install>/mods/_vendor, the repo's vendor/crashlink, and installed packages.\n"
-        "  Fix one of:\n"
-        f"    - export {ENV_CRASHLINK}=<directory that contains the crashlink package>  "
-        "(e.g. <hlmod checkout>/vendor/crashlink after `git submodule update --init vendor/crashlink`)\n"
-        "    - reinstall hlmod into the game with `hlmod-sdk install` (installs ship mods/_vendor/crashlink)\n"
-        "    - pip install crashlink\n"
-        "  Existing indexes (~/.cache/hlmod-sdk) keep working without it.")
+    module = sys.modules.get("crashlink")
+    if module is None:
+        for root in _crashlink_roots(env, mods_dirs):
+            if (root / "crashlink" / "__init__.py").exists():
+                if str(root) not in sys.path:
+                    sys.path.insert(0, str(root))
+                import crashlink as module
+                break
+        else:
+            if importlib.util.find_spec("crashlink") is None:
+                raise CrashlinkUnavailable(
+                    "crashlink is needed to index a bytecode for the first time and to run `show`, but it was not found.\n"
+                    f"  Looked in: ${ENV_CRASHLINK}, <install>/mods/_vendor, the repo's vendor/crashlink, and installed packages.\n"
+                    "  Fix one of:\n"
+                    "    - reinstall hlmod into the game with `hlmod-sdk install` (installs mods/_vendor/crashlink; "
+                    "the no-base-mods tweak leaves it out)\n"
+                    f"    - export {ENV_CRASHLINK}=<directory that contains the crashlink package>  "
+                    "(`vendor/crashlink` of an hlmod checkout after `git submodule update --init vendor/crashlink`)\n"
+                    "  The `crashlink` release on PyPI is too old for hlmod, so `pip install crashlink` is not an option.\n"
+                    "  Bytecode that is already indexed (~/.cache/hlmod-sdk) can still be searched without it.")
+            import crashlink as module
+    if _missing_api(module) is not None:
+        raise _unusable(module)
+    return module
 
 
 def looks_like_bytecode(path: Path) -> bool:
@@ -273,18 +308,116 @@ def _param_names(code, func, nparams: int, offset: int) -> list[str]:
     return [f"a{i}" for i in range(wanted)]
 
 
+def _claims(code) -> dict[int, tuple[int, str, str]]:
+    """findex -> (owner type, field name, "proto"|"binding"), exactly as the native loader assigns names."""
+    claim: dict[int, tuple[int, str, str]] = {}
+    for ti, t in enumerate(code.types):
+        if t.kind.value not in (_OBJ, _STRUCT):
+            continue
+        d = t.definition
+        for proto in d.protos:
+            claim[proto.findex.value] = (ti, proto.name.resolve(code), "proto")
+        if d.bindings:
+            flat = d.resolve_fields(code)
+            for binding in d.bindings:
+                try:
+                    field = flat[binding.field.value]
+                except IndexError:
+                    continue
+                if field.type.resolve(code).kind.value in (_FUN, _DYN):
+                    claim[binding.findex.value] = (ti, field.name.resolve(code), "binding")
+    return claim
+
+
+class _FunctionScan:
+    """Receives every function while crashlink streams the bytecode and keeps only what the index
+    needs (call edges, string uses, field/alloc/global counters, names and positions), so function
+    bodies are never held in memory together."""
+
+    def __init__(self) -> None:
+        self.ready = False
+        self.calls: dict[int, dict[int, int]] = {}         # caller -> {callee: n}
+        self.string_uses: dict[int, dict[tuple, int]] = {}  # string id -> {(findex, via, None): n}
+        self.string_global_reads: dict[int, dict[int, int]] = {}  # string-typed global -> {findex: n}
+        self.allocs: dict[int, int] = {}                    # type -> allocation sites
+        self.field_reads: dict[tuple[int, int], int] = {}
+        self.field_writes: dict[tuple[int, int], int] = {}
+        self.info: dict[int, tuple[list[str], str | None, int | None]] = {}  # claimed findex -> params, file, line
+
+    def prepare(self, code) -> None:
+        self.ready = True
+        self.claim = _claims(code)
+        self.defn_to_ti = {id(t.definition): ti for ti, t in enumerate(code.types)}
+        self.owner_cache: dict = {}
+        self.debug_files = code.debugfiles.value if code.debugfiles else []
+        self.string_globals = set()
+        for g, ref in enumerate(code.global_types):
+            definition = code.types[ref.value].definition
+            if getattr(definition, "name", None) is not None and definition.name.resolve(code) == "String":
+                self.string_globals.add(g)
+
+    def __call__(self, code, func) -> None:
+        from crashlink.core import RefKind, SourceKind, TargetKind, XrefIndex
+        if not self.ready:
+            self.prepare(code)
+        fi = func.findex.value
+        refs = XrefIndex()
+        XrefIndex.add_function_refs(refs, code, func, self.defn_to_ti, self.owner_cache)
+        calls: dict[int, int] = {}
+        via_names = {RefKind.STRING_USE: "load", RefKind.DYN_FIELD_READ: "dynget", RefKind.DYN_FIELD_WRITE: "dynset"}
+        for ref in refs.refs_from(SourceKind.FUNCTION, fi):
+            kind, target = ref.ref_kind, ref.target_index
+            if ref.target_kind == TargetKind.FUNCTION:
+                if kind in (RefKind.CALL, RefKind.CALL_VIRTUAL, RefKind.CLOSURE) and target != fi:
+                    calls[target] = calls.get(target, 0) + 1
+            elif ref.target_kind == TargetKind.STRING:
+                bucket = self.string_uses.setdefault(target, {})
+                key = (fi, via_names.get(kind, "load"), None)
+                bucket[key] = bucket.get(key, 0) + 1
+            elif ref.target_kind == TargetKind.TYPE:
+                if kind == RefKind.ALLOC:
+                    self.allocs[target] = self.allocs.get(target, 0) + 1
+            elif ref.target_kind == TargetKind.FIELD:
+                key = (target, ref.target_aux)
+                if kind == RefKind.FIELD_READ:
+                    self.field_reads[key] = self.field_reads.get(key, 0) + 1
+                elif kind == RefKind.FIELD_WRITE:
+                    self.field_writes[key] = self.field_writes.get(key, 0) + 1
+            elif ref.target_kind == TargetKind.GLOBAL:
+                if kind == RefKind.GLOBAL_READ and target in self.string_globals:
+                    reads = self.string_global_reads.setdefault(target, {})
+                    reads[fi] = reads.get(fi, 0) + 1
+        if calls:
+            self.calls[fi] = calls
+        if fi in self.claim:
+            arg_types = func.type.resolve(code).definition.args
+            _, _, how = self.claim[fi]
+            has_this = how == "proto" or (how == "binding" and self.claim[fi][1] == "__constructor__")
+            file = line = None
+            if func.has_debug and func.debuginfo and func.debuginfo.value:
+                first = func.debuginfo.value[0]
+                try:
+                    file, line = self.debug_files[first.value], first.line
+                except IndexError:
+                    pass
+            self.info[fi] = (_param_names(code, func, len(arg_types), 1 if has_this else 0), file, line)
+
+
 def build_index(bytecode: Path, db_path: Path, sha256: str, progress: Progress = lambda text: None,
                 mods_dirs: Iterable[str] = ()) -> None:
     """Parses `bytecode` with crashlink and writes the index to `db_path` atomically."""
     crashlink = import_crashlink(mods_dirs)
-    from crashlink.core import Bytecode, RefKind, SourceKind, TargetKind, Type
+    from crashlink.core import Bytecode
 
     started = time.monotonic()
     progress(f"Parsing {bytecode.name} with crashlink ({bytecode.stat().st_size // (1 << 20)} MB)...")
-    code = Bytecode.from_path(str(bytecode), init_globals=False)
+    scan = _FunctionScan()
+    code = Bytecode.from_path(str(bytecode), init_globals=False, function_visitor=scan)
+    if not scan.ready:
+        scan.prepare(code)
+    gc.collect()
     progress(f"  parsed in {time.monotonic() - started:.1f}s: {len(code.functions)} functions, {len(code.types)} types")
-    progress("Building cross-reference index...")
-    xi = code.xref_index()
+    progress("Building index...")
     type_name = _TypeNamer(code)
     ntypes = len(code.types)
 
@@ -321,15 +454,13 @@ def build_index(bytecode: Path, db_path: Path, sha256: str, progress: Progress =
                 pair = by_name.get((name.rpartition(".")[0] + "." if "." in name else "") + "$" + short)
             module, stub_class = locations.get(ti, (None, None))
             type_rows.append((ti, label, name, name.lower(), d.super.value if d.super.value >= 0 else None, depth_of(ti),
-                              len(d.fields), len(d.protos), len(d.bindings), len(xi.allocators_of(ti)),
+                              len(d.fields), len(d.protos), len(d.bindings), scan.allocs.get(ti, 0),
                               pair if label != "static" else None, pair if label == "static" else None,
                               module, stub_class, None))
             for slot, field in enumerate(d.fields):
-                refs = xi.refs_to(TargetKind.FIELD, ti, slot)
                 fname = field.name.resolve(code)
                 field_rows.append((fname, fname.lower(), ti, slot, type_name(field.type.value),
-                                   sum(1 for r in refs if r.ref_kind == RefKind.FIELD_READ),
-                                   sum(1 for r in refs if r.ref_kind == RefKind.FIELD_WRITE)))
+                                   scan.field_reads.get((ti, slot), 0), scan.field_writes.get((ti, slot), 0)))
         elif kind == _ENUM:
             name = d.name.resolve(code)
             constructs = [[c.name.resolve(code), [type_name(p.value) for p in c.params]] for c in d.constructs]
@@ -349,36 +480,13 @@ def build_index(bytecode: Path, db_path: Path, sha256: str, progress: Progress =
     progress(f"  {len(type_rows)} types, {len(field_rows)} fields")
 
     # ── function names, exactly as the native loader assigns them ──
-    claim: dict[int, tuple[int, str, str]] = {}  # findex -> (owner type, field name, "proto"|"binding")
-    for ti, t in enumerate(code.types):
-        if t.kind.value not in (_OBJ, _STRUCT):
-            continue
-        d = t.definition
-        for proto in d.protos:
-            claim[proto.findex.value] = (ti, proto.name.resolve(code), "proto")
-        if d.bindings:
-            flat = d.resolve_fields(code)
-            for binding in d.bindings:
-                try:
-                    field = flat[binding.field.value]
-                except IndexError:
-                    continue
-                if field.type.resolve(code).kind.value in (_FUN, _DYN):
-                    claim[binding.findex.value] = (ti, field.name.resolve(code), "binding")
-
+    claim = scan.claim
     func_rows, edge_rows = [], []
     first_for_name: dict[str, int] = {}
     named: list[tuple[int, str]] = []  # (row index, hook name) of named functions
-    call_kinds = (RefKind.CALL, RefKind.CALL_VIRTUAL, RefKind.CLOSURE)
-    debug_files = code.debugfiles.value if code.debugfiles else []
     callers_count: dict[int, int] = {}
     callees_count: dict[int, int] = {}
-    for func in code.functions:
-        fi = func.findex.value
-        calls: dict[int, int] = {}
-        for ref in xi.refs_from(SourceKind.FUNCTION, fi):
-            if ref.ref_kind in call_kinds and ref.target_index != fi:
-                calls[ref.target_index] = calls.get(ref.target_index, 0) + 1
+    for fi, calls in scan.calls.items():
         callees_count[fi] = len(calls)
         for callee, n in calls.items():
             edge_rows.append((fi, callee, n))
@@ -397,7 +505,7 @@ def build_index(bytecode: Path, db_path: Path, sha256: str, progress: Progress =
         is_ctor = how == "binding" and member == "__constructor__"
         has_this = how == "proto" or is_ctor
         kind = "constructor" if is_ctor else ("method" if how == "proto" else "static")
-        names = _param_names(code, func, len(arg_types), 1 if has_this else 0)
+        names, file, line = scan.info[fi]
         params = []
         for position, arg in enumerate(arg_types):
             if has_this and position == 0:
@@ -405,13 +513,6 @@ def build_index(bytecode: Path, db_path: Path, sha256: str, progress: Progress =
             else:
                 params.append([names[position - (1 if has_this else 0)], type_name(arg)])
         has_ref = any(code.types[a].kind.value == _REF for a in arg_types)
-        file = line = None
-        if func.has_debug and func.debuginfo and func.debuginfo.value:
-            first = func.debuginfo.value[0]
-            try:
-                file, line = debug_files[first.value], first.line
-            except IndexError:
-                pass
         func_rows.append([fi, hook_name, hook_name.lower(), member, owner_ti, kind, func.type.value,
                           json.dumps(params), type_name(fun_def.ret.value), int(has_ref), file, line, func.nops.value,
                           callers_count.get(fi, 0), callees_count.get(fi, 0), None,
@@ -439,15 +540,7 @@ def build_index(bytecode: Path, db_path: Path, sha256: str, progress: Progress =
             string_type_ok[g] = getattr(gdef, "name", None) is not None and gdef.name.resolve(code) == "String"
         if string_type_ok[g] and const.fields:
             const_of.setdefault(const.fields[0].value, []).append(g)
-    refs_by_sid: dict[int, dict[tuple, int]] = {}
-    via_names = {RefKind.STRING_USE: "load", RefKind.DYN_FIELD_READ: "dynget", RefKind.DYN_FIELD_WRITE: "dynset"}
-    for func in code.functions:
-        fi = func.findex.value
-        for ref in xi.refs_from(SourceKind.FUNCTION, fi):
-            if ref.target_kind == TargetKind.STRING:
-                key = (fi, via_names.get(ref.ref_kind, "load"), None)
-                bucket = refs_by_sid.setdefault(ref.target_index, {})
-                bucket[key] = bucket.get(key, 0) + 1
+    refs_by_sid = scan.string_uses
     string_rows, ref_rows = [], []
     strings = code.strings.value
     for sid in sorted(set(refs_by_sid) | set(const_of)):
@@ -455,10 +548,9 @@ def build_index(bytecode: Path, db_path: Path, sha256: str, progress: Progress =
             continue
         bucket = refs_by_sid.get(sid, {})
         for g in const_of.get(sid, ()):
-            for ref in xi.global_reads(g):
-                if ref.source_kind == SourceKind.FUNCTION:
-                    key = (ref.source_index, "const", g)
-                    bucket[key] = bucket.get(key, 0) + 1
+            for reader, n in scan.string_global_reads.get(g, {}).items():
+                key = (reader, "const", g)
+                bucket[key] = bucket.get(key, 0) + n
         text = strings[sid]
         string_rows.append((sid, text, text.lower(), len(const_of.get(sid, ())), sum(bucket.values())))
         ref_rows.extend((sid, fi, via, g, n) for (fi, via, g), n in bucket.items())

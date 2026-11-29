@@ -142,6 +142,8 @@ class InstallFilesTests(unittest.TestCase):
         for package in ("modcore", "heaps"):
             os.makedirs(os.path.join(ex_mods, package))
             open(os.path.join(ex_mods, package, "__init__.py"), "w").close()
+        os.makedirs(os.path.join(ex_mods, "_vendor", "crashlink"))
+        open(os.path.join(ex_mods, "_vendor", "crashlink", "__init__.py"), "w").close()
         return extract_dir
 
     def test_preserves_pre_existing_user_mods(self):
@@ -183,6 +185,13 @@ class InstallFilesTests(unittest.TestCase):
             self.assertNotIn("hlobj.py", installed)
             self.assertNotIn("modcore", installed)
             self.assertIn("hlmod.pyi", installed)
+            self.assertTrue(os.path.exists(os.path.join(d, "mods", "_vendor", "crashlink", "__init__.py")))
+
+    def test_ships_crashlink_for_the_sdk(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "mods"))
+            installer.install_files(d, self._make_extract_dir(d), [])
+            self.assertTrue(os.path.exists(os.path.join(d, "mods", "_vendor", "crashlink", "__init__.py")))
 
     def test_writes_platform_launch_script(self):
         with tempfile.TemporaryDirectory() as d:

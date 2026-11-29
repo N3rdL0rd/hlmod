@@ -203,6 +203,28 @@ class FixtureBytecodeTests(unittest.TestCase):
         self.addCleanup(again.close)
         self.assertEqual((reused, again.path), ([], second.path))
 
+    def test_streamed_scan_matches_the_whole_program_xref_index(self):
+        from crashlink.core import Bytecode, RefKind, SourceKind
+        scan = bytecode_index._FunctionScan()
+        streamed = Bytecode.from_path(str(self.bytecode), init_globals=False, function_visitor=scan)
+        self.assertTrue(all(not f.ops for f in streamed.functions), "bodies are dropped after the visit")
+        full = Bytecode.from_path(str(self.bytecode), init_globals=False)
+        xrefs = full.xref_index()
+        expected = {}
+        for func in full.functions:
+            fi = func.findex.value
+            for ref in xrefs.refs_from(SourceKind.FUNCTION, fi):
+                if ref.ref_kind in (RefKind.CALL, RefKind.CALL_VIRTUAL, RefKind.CLOSURE) and ref.target_index != fi:
+                    expected.setdefault(fi, {}).setdefault(ref.target_index, 0)
+                    expected[fi][ref.target_index] += 1
+        self.assertEqual(scan.calls, expected)
+        self.assertTrue(expected)
+        for ti in range(len(full.types)):
+            self.assertEqual(scan.allocs.get(ti, 0), len(xrefs.allocators_of(ti)))
+        conn = self.index.conn
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM edges").fetchone()[0],
+                         sum(len(c) for c in expected.values()))
+
     def test_patched_copy_is_refused(self):
         patched = Path(self.tmp.name) / "g2" / "hlmod_cache" / "bytecode" / "hlboot.dat"
         patched.parent.mkdir(parents=True)
@@ -342,6 +364,19 @@ class FixtureBytecodeTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("--timeout", err)
 
+    def test_full_flag_reaches_the_decompiler(self):
+        for argv, expected in ((["show", "en.Hero.update"], False), (["show", "en.Hero.update", "--full"], True)):
+            with patch.object(finder, "decompile", return_value="BODY") as decompile:
+                code, _, _ = run_cli(*argv, "--bytecode", str(self.bytecode))
+            self.assertEqual(code, 0)
+            self.assertIs(decompile.call_args.kwargs["full"], expected)
+
+    def test_default_and_full_decompile_agree_on_a_small_function(self):
+        findex = self.hits("en.Hero.update", "function", mode="exact")[0]["findex"]
+        quick = finder.decompile(self.bytecode, findex=findex)
+        self.assertEqual(quick, finder.decompile(self.bytecode, findex=findex, full=True))
+        self.assertIn("update", quick)
+
     def test_find_show_decompiles_the_top_hit(self):
         with patch.object(finder, "decompile", return_value="BODY") as decompile:
             code, out, _ = run_cli("find", "en.Hero.update", "--bytecode", str(self.bytecode), "--show", "--exact")
@@ -363,27 +398,70 @@ class CrashlinkDiscoveryTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("HLMOD_CRASHLINK", err)
 
-    def test_import_order_and_instruction(self):
+    def fake_package(self, root: Path, name: str = "crashlink") -> None:
+        (root / name).mkdir(parents=True)
+        (root / name / "__init__.py").write_text("")
+
+    def test_search_order(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for root in ("explicit", "mods/_vendor"):
-                (Path(tmp) / root / "crashlink").mkdir(parents=True)
-                (Path(tmp) / root / "crashlink" / "__init__.py").write_text("")
-            roots = bytecode_index._crashlink_roots({bytecode_index.ENV_CRASHLINK: str(Path(tmp) / "explicit")},
-                                                    [str(Path(tmp) / "mods")])
+            self.fake_package(Path(tmp) / "explicit")
+            self.fake_package(Path(tmp) / "install" / "mods" / "_vendor")
+            env = {bytecode_index.ENV_CRASHLINK: str(Path(tmp) / "explicit")}
+            roots = bytecode_index._crashlink_roots(env, [str(Path(tmp) / "install" / "mods")])
             self.assertEqual(roots[0], Path(tmp) / "explicit")
-            self.assertEqual(roots[1], Path(tmp) / "mods" / "_vendor")
+            self.assertEqual(roots[1], Path(tmp) / "install" / "mods" / "_vendor")
             self.assertEqual(roots[2], REPO / "vendor" / "crashlink")
             # the package directory itself is accepted as well
-            roots = bytecode_index._crashlink_roots({bytecode_index.ENV_CRASHLINK: str(Path(tmp) / "explicit" / "crashlink")}, [])
+            roots = bytecode_index._crashlink_roots(
+                {bytecode_index.ENV_CRASHLINK: str(Path(tmp) / "explicit" / "crashlink")}, [])
             self.assertEqual(roots[0], Path(tmp) / "explicit")
-        with patch.dict(sys.modules, {"crashlink": None}), \
-                patch.object(bytecode_index, "_crashlink_roots", return_value=[]), \
+
+    def test_finds_crashlink_in_an_installs_vendor_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "game" / "mods" / "_vendor").mkdir(parents=True)
+            root = Path(tmp) / "game" / "mods" / "_vendor"
+            (root / "crashlink").mkdir()
+            (root / "crashlink" / "__init__.py").write_text("MARK = 'from install'")
+            saved_path = list(sys.path)
+            try:
+                with patch.dict(sys.modules), patch.object(bytecode_index, "_missing_api", return_value=None):
+                    sys.modules.pop("crashlink", None)
+                    module = bytecode_index.import_crashlink([str(Path(tmp) / "game" / "mods")], env={})
+                    self.assertEqual(module.MARK, "from install")
+            finally:
+                sys.path[:] = saved_path
+
+    def test_not_found_names_the_fixes(self):
+        with patch.dict(sys.modules), patch.object(bytecode_index, "_crashlink_roots", return_value=[]), \
                 patch("importlib.util.find_spec", return_value=None):
             sys.modules.pop("crashlink", None)
             with self.assertRaises(bytecode_index.CrashlinkUnavailable) as raised:
                 bytecode_index.import_crashlink()
-        self.assertIn("pip install crashlink", str(raised.exception))
-        self.assertIn("hlmod-sdk install", str(raised.exception))
+        text = str(raised.exception)
+        self.assertIn("hlmod-sdk install", text)
+        self.assertIn("no-base-mods", text)
+        self.assertIn(bytecode_index.ENV_CRASHLINK, text)
+        self.assertIn("pip install crashlink` is not an option", text)
+
+    def test_an_outdated_crashlink_is_rejected_with_the_fix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.fake_package(Path(tmp) / "old")
+            saved_path = list(sys.path)
+            try:
+                with patch.dict(sys.modules), patch.object(bytecode_index, "_missing_api", return_value="RefKind"):
+                    sys.modules.pop("crashlink", None)
+                    with self.assertRaises(bytecode_index.CrashlinkUnavailable) as raised:
+                        bytecode_index.import_crashlink(env={bytecode_index.ENV_CRASHLINK: str(Path(tmp) / "old")})
+            finally:
+                sys.path[:] = saved_path
+        text = str(raised.exception)
+        self.assertIn("too old", text)
+        self.assertIn("RefKind", text)
+        self.assertIn("hlmod-sdk install", text)
+
+    @unittest.skipUnless(have_crashlink(), "needs crashlink")
+    def test_vendored_crashlink_offers_the_streaming_api(self):
+        self.assertIsNone(bytecode_index._missing_api(bytecode_index.import_crashlink()))
 
 
 class StubNamingTests(unittest.TestCase):

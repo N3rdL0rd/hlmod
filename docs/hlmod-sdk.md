@@ -329,7 +329,7 @@ answers that from the game's bytecode, without decompiling anything by hand:
 ```sh
 hlmod-sdk find <query> [--game INSTALL|DIR] [--bytecode FILE] [--kind function|type|string|field|all]
                        [--limit N] [--regex | --exact] [--json] [--show]
-hlmod-sdk show <hook-string | f@123 | 123> [--game ...] [--timeout SECONDS]
+hlmod-sdk show <hook-string | f@123 | 123> [--game ...] [--timeout SECONDS] [--full]
 ```
 
 `--game` takes a registered install (index, path or substring, see `hlmod-sdk list`) or any game directory, and
@@ -365,14 +365,18 @@ says which ancestor declares them, which is the name you have to hook. With no m
 - *fields*: every class that declares a field of that name, with its type and how often it is read and written.
 
 **The index.** The first query for a given `hlboot.dat` builds a compact SQLite index once (progress lines go to stderr);
-every later query reads only that file. On Dead Cells the build takes about 10 s and about 2 GB of RAM. The index lives at
+every later query reads only that file. On Dead Cells the build takes about 6 s and peaks at about 220 MB of RAM; a later
+query takes well under a second. The index lives at
 `~/.cache/hlmod-sdk/<sha256 of the bytecode>.db` (`$XDG_CACHE_HOME`, `%LOCALAPPDATA%\hlmod-sdk\cache` on Windows,
 `$HLMOD_SDK_CACHE` overrides) and is rebuilt automatically when the game updates. `--rebuild-index` forces it.
 
-crashlink is only needed for building the index and for `show`. It is found in this order: `$HLMOD_CRASHLINK` (the
-directory that contains the `crashlink` package), `<install>/mods/_vendor` of the selected or any registered install,
-the repository's `vendor/crashlink`, an installed `crashlink` package. If none exists, `find` prints these options and
-keeps working for already indexed bytecode.
+crashlink is only needed for building the index and for `show`. Every install contains it in `mods/_vendor/crashlink`
+(also with the `no-base-mods` tweak). It is found in this order: `$HLMOD_CRASHLINK` (the directory that contains the
+`crashlink` package), `<install>/mods/_vendor` of the selected or any registered install, the repository's
+`vendor/crashlink`, an installed `crashlink` package. The `crashlink` release on PyPI is older than the copy hlmod
+ships and is rejected with a message when it is the only one found, so `pip install crashlink` does not help. If no
+usable copy exists, `find` says what to do (reinstall with `hlmod-sdk install`, or set `$HLMOD_CRASHLINK`) and keeps
+working for already indexed bytecode.
 
 Examples on the Dead Cells install:
 
@@ -454,9 +458,12 @@ class libs.Delayer {
 }
 ```
 
-Decompiling takes tens of seconds the first time on a game this size; the run stops with a message after `--timeout`
-seconds (default 120). The decompiler is incomplete: when it fails, `show` says so and the opcodes are still available
-from crashlink itself.
+Decompiling loads the whole bytecode (about 2 GB of RAM on Dead Cells) and analyses the whole program before it
+renders the function, so it takes a while on a game this size: about 25 s for `libs.Delayer.addF`, about 60 s for
+`en.Hero.preUpdate` (13,000 opcodes, 5,600 lines of output). The run stops with a message after `--timeout` seconds
+(default 120). `--full` also folds copies of inline functions back into calls; the default skips that pass, which
+halves the time. The output is the same unless the function contains such copies, which then stay expanded. The
+decompiler is incomplete: when it fails, `show` says so and the opcodes are still available from crashlink itself.
 
 ## The install registry
 

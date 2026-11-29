@@ -83,7 +83,7 @@ TWEAK_LABELS = {
     Tweak.USE_EXISTING_SDL: "Use the game's existing sdl.hdll instead of hlmod's bundled build",
     Tweak.USE_EXISTING_OPENAL: "Use the game's existing openal.hdll instead of hlmod's bundled build",
     Tweak.INSTALL_DCMOD: "Install the Dead Cells mod (dcmod)",
-    Tweak.NO_BASE_MODS: "Skip installing base framework mods (hlobj, hlvalues, modcore, heaps, _vendor)",
+    Tweak.NO_BASE_MODS: "Skip installing base framework mods (hlobj, hlvalues, modcore, heaps); crashlink in mods/_vendor is always installed",
 }
 
 # Short CLI-facing aliases for -t/--tweak.
@@ -356,10 +356,16 @@ def install_files(directory: str, extract_dir: str, tweaks: list[Tweak]) -> None
             src = os.path.join(extract_dir, "mods", name)
             if os.path.exists(src):
                 shutil.copy(src, os.path.join(mods_dir, name))
-        for package in ("modcore", "heaps", "_vendor"):
+        for package in ("modcore", "heaps"):
             package_src = os.path.join(extract_dir, "mods", package)
             if os.path.isdir(package_src):
                 shutil.copytree(package_src, os.path.join(mods_dir, package), dirs_exist_ok=True)
+
+    # crashlink is a library for tools (`hlmod-sdk find`/`show`, bytecode patches), not a mod:
+    # it ships whether or not the base framework mods are installed.
+    vendor_src = os.path.join(extract_dir, "mods", "_vendor")
+    if os.path.isdir(vendor_src):
+        shutil.copytree(vendor_src, os.path.join(mods_dir, "_vendor"), dirs_exist_ok=True)
 
     # hlmod.pyi is the low-level native API stub; it ships regardless of
     # NO_BASE_MODS since `import hlmod` needs it even without the framework.
