@@ -53,7 +53,7 @@ dead_cells_install/
     └── super_mod.py       # your mod, mixed in with the framework files
 ```
 
-After, with `super_mod` pulled into its own repository and launched via `HLMOD_EXTRA_MODS=/home/you/projects/super_mod hl game.hl`:
+After, with `super_mod` pulled into its own repository and launched via `HLMOD_EXTRA_MODS=~/projects/super_mod hl game.hl`:
 
 ```
 dead_cells_install/

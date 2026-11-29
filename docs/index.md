@@ -6,15 +6,15 @@ sidebar_position: 1
 
 [![Nightly Build](https://github.com/N3rdL0rd/hlmod/actions/workflows/nightly.yml/badge.svg)](https://nightly.link/N3rdL0rd/hlmod/workflows/nightly/main)
 
-hlmod is a generic modding framework for Hashlink, the VM that runs Haxe games like Dead Cells, Northgard, Wartales, and a surprising number of other things you didn't know were Haxe. It's powered by Python: hlmod embeds a real CPython interpreter directly inside the game process, wires it into HL's own JIT and garbage collector at the C level, and lets you write mods as ordinary Python modules that hook, subclass, and generally rummage around in the game's actual bytecode while it's running. It's the spiritual successor to [pyhl](https://github.com/N3rdL0rd/crashlink/tree/main/pyhl), which was the same idea with considerably more duct tape (and segfaults).
+hlmod is a generic modding framework for Hashlink, the VM that runs Haxe games like Dead Cells, Northgard, Wartales, and other games. It's powered by Python: hlmod embeds a CPython interpreter inside the game process, and you write mods as ordinary Python modules that hook and subclass the game's code while it runs. It's the spiritual successor to [pyhl](https://github.com/N3rdL0rd/crashlink/tree/main/pyhl).
 
 Join the [Hashlink Modding Community Discord](https://discord.gg/Es8ZpVkPey) for support!
 
 ## "Why another modding framework? Don't we already have DCCM?"
 
-Astute observation! Although DCCM is fantastic and very well-developed, it exists *specifically* for Dead Cells. Although, with some work, DCCM could be generalized to other applications and games (think: Wartales, Northgard, Dune: Spice Wars, etc.), it's still *just a Dead Cells modding tool*.
+Although DCCM is fantastic and very well-developed, it exists *specifically* for Dead Cells. Although, with some work, DCCM could be generalized to other applications and games (think: Wartales, Northgard, Dune: Spice Wars, etc.), it's still *just a Dead Cells modding tool*.
 
-hlmod aims to be a truly generic, easy-to-use Hashlink modding framework that Just Works everywhere Hashlink does. In the long run, it should be able to do everything that DCCM does, and possibly even more! See [Comparisons](./comparisons.md) for something lazy I threw together in 10 minutes comparing hlmod, DCCM, and pyhl.
+hlmod aims to be a generic, easy-to-use Hashlink modding framework that works wherever Hashlink does. See [Comparisons](./comparisons.md) for a comparison of hlmod, DCCM and pyhl.
 
 ### So... why Python?
 
@@ -29,6 +29,6 @@ hlmod aims to be a truly generic, easy-to-use Hashlink modding framework that Ju
 
 hlmod is really three layers:
 
-1. **`hlmod-hl`** - a fork of HashLink itself (the `hl` executable and its JIT), patched to embed CPython, expose native HL internals (types, functions, the GC) to Python, and support hooking both JIT-compiled bytecode functions and raw `@:hlNative` functions via an inline x86-64 detour. This is the only part written in C, and deliberately so - see [Design philosophy](./design-philosophy.md) for the reasoning.
+1. **`hlmod-hl`** - a fork of HashLink itself (the `hl` executable and its JIT), patched to embed CPython, expose native HL internals (types, functions, the GC) to Python, and support hooking both JIT-compiled bytecode functions and raw `@:hlNative` functions via an inline x86-64 detour. This is the only part written in C; see [Design philosophy](./design-philosophy.md).
 2. **`modcore`** - the Pythonic standard library that sits on top of the raw native bindings: mod discovery and lifecycle, composable hooks, an event system, Harmony-style patches, TOML config, and the native REPL. If you're writing a mod, this is almost everything you'll `import`.
-3. **Your mods** - a Python module or package with a `MOD_INFO` dict, living in the game's `mods/` directory (or somewhere else entirely, see [Developing outside the mods directory](./external-mods.md)), doing whatever it is you're here to do.
+3. **Your mods** - a Python module or package with a `MOD_INFO` dict, living in the game's `mods/` directory (or somewhere else entirely, see [Developing outside the mods directory](./external-mods.md)).
