@@ -45,6 +45,7 @@ Workshop hscript mods can listen to all of them with `run_workshop_scripts` on: 
 | `hero_update(hero)` / `hero_dispose(hero)` | per frame / before disposal |
 | `save_loading` / `save_loaded(user)` / `before_save(user)` / `after_save(user)` | the current slot is read / written |
 | `save_copied(from, to)` / `save_deleted(slot)` | slot operations |
+| `serialize_begin_save(serializer)` / `serialize_end_save(serializer, data, position)` / `serialize_begin_load(serializer, data, position)` / `serialize_end_load(serializer)` | every hxbit stream the game writes or reads; see [dcmod: gameplay events](./dcmod-events.md#serialisation) |
 
 ## Per-slot mod data (`dcmod.saves`)
 

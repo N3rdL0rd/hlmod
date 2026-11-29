@@ -69,4 +69,17 @@ Typical order for a run: `run_started`, `level_entered`, `mob_spawned` x N (thes
 come first while the level is being built), `hero_ready`,
 `hero_placed`, ..., `hero_died`, `level_left`, `run_ended`.
 
+## Serialisation
+
+The game serialises with `hxbit.Serializer`: a save is several streams (user, run, game data), each written by its own serializer, and other game code uses it too. These events fire for every stream.
+
+| Event | Fires |
+|---|---|
+| `serialize_begin_save(serializer)` | a write started; nothing has been written yet |
+| `serialize_end_save(serializer, data, position)` | the write finished. `data` is the complete `haxe.io.Bytes` stream (`data.toHex()`); `position` is the offset where the stream header starts (0 unless the caller wrote its own bytes first) |
+| `serialize_begin_load(serializer, data, position)` | a read is about to start, before the header is parsed (so a stream the game rejects was announced). `position` is where the header starts |
+| `serialize_end_load(serializer)` | the read finished. `serializer.input` is still the stream and `serializer.inPos` is the offset just after the last object the game read |
+
+To tell streams apart, read the class table in the header: a stream starts with the string `HXS`, a version byte, then one `(class name, index, checksum)` entry per class used (a user stream lists `User`, a run stream lists `en.hero.Beheaded` and the level classes). A full game save fires, in order, the user stream, the run stream and the user-and-game-data stream; an in-run autosave fires the user stream and the user-and-game-data stream. The events are observation only: they cannot change the stream.
+
 The hooked game functions are listed in [dcmod gameplay event hooks](./contributing/dcmod-event-hooks.md).

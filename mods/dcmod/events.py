@@ -27,6 +27,8 @@ if TYPE_CHECKING:
     from stubs.pr import Game, Level
     from stubs.ui import Console
     from stubs import User
+    from stubs.haxe.io import Bytes
+    from stubs.hxbit import Serializer
     from stubs.tool import InventItem
 
 
@@ -191,3 +193,32 @@ save_copied: Event[[int, int]] = Event("dcmod.save_copied")
 
 save_deleted: Event[[int]] = Event("dcmod.save_deleted")
 """A slot's save file was deleted; its `dcmod.saves` data went with it."""
+
+# -- hxbit serialisation ----------------------------------------------------
+# The game serialises through `hxbit.Serializer` for saves (one serializer per
+# chunk: user, run, game data...) and for every other use of it. The events fire
+# for every stream, so tell them apart by the objects written, the class names in
+# the stream header (a `Bytes` stream starts with the varstring "HXS", a version
+# byte, then one `(name, index, checksum)` entry per class), or by the call stack.
+
+serialize_begin_save: Event[[Serializer]] = Event("dcmod.serialize_begin_save")
+"""A serializer started a write (`Serializer.beginSave` returned). Nothing has
+been written yet; the next calls on it add objects."""
+
+serialize_end_save: Event[[Serializer, Bytes, int]] = Event("dcmod.serialize_end_save")
+"""A serializer finished a write (`Serializer.endSave` returned):
+``(serializer, data, position)``. ``data`` is the complete `haxe.io.Bytes` stream
+(`data.toHex()` gives its hex); ``position`` is the ``savePosition`` argument
+(0 when the caller passed none): the stream bytes before it are caller data
+and the HXS header starts there."""
+
+serialize_begin_load: Event[[Serializer, Bytes, int]] = Event("dcmod.serialize_begin_load")
+"""A serializer is about to read ``(serializer, data, position)``
+(`Serializer.beginLoad`, before it parses the header, so a stream that the game
+rejects with ``Missing class ...`` was announced). ``position`` is where the HXS
+header starts (0 when the caller passed none)."""
+
+serialize_end_load: Event[[Serializer]] = Event("dcmod.serialize_end_load")
+"""A serializer finished reading (`Serializer.endLoad`, before it drops its
+input): ``serializer.input`` is still the stream and ``serializer.inPos`` is the
+offset just after the last object the game read."""
