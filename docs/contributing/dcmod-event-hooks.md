@@ -15,6 +15,8 @@ Every hook behind the events is `optional` and `safe`. The hooked game functions
 | `item_picked_up` | `en.Hero.applyItemPickEffect` (outermost call only) |
 | `loot_picked_up` / `loot_spawned` | `en.Loot.pickUp` (the base every loot class calls first) / `en.$Loot.create` |
 | `item_dropped` | `en.inter.ItemDrop.init` |
+| `serialize_begin_save` / `serialize_end_save` | `hxbit.Serializer.beginSave` / `endSave` (emitted after the original returns) |
+| `serialize_begin_load` / `serialize_end_load` | `hxbit.Serializer.beginLoad` / `endLoad` (emitted before the original runs) |
 | `level_entered` / `level_left` | `pr.Level.resume` / `pr.Level.hide` and `pr.Level.onDispose` (`Level.__constructor__` and `Game.activateSubLevel` take by-reference parameters and cannot be hooked) |
 
 `hero_placed` subscribes to `hero_update` for the single frame it needs and unsubscribes again.

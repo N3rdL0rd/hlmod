@@ -173,6 +173,16 @@ These are the rules for values crossing between HL and Python. Every conversion 
   a bound receiver; a larger call raises `ValueError` naming the function. Native fields/static globals still follow HL initialization:
   import-time static reads may expose default values before Haxe initialization.
 
+## Subclass instances and the game's saves
+
+When the game saves an object that is a Python subclass instance (for example a
+subclass of `InventItem` placed in the hero's inventory), the save contains the
+native base class: the Python-only state is not written, and loading the save
+produces a plain base-class object. The save itself stays valid and loads without
+a mod. Keep state that must survive a reload in [`dcmod.saves`](./dcmod.md#per-slot-mod-data-dcmodsaves)
+and re-apply it after the load. [hxbit and subclasses](./contributing/hxbit-and-subclasses.md)
+lists the details.
+
 ## See also
 
 - [Design philosophy](./design-philosophy.md)

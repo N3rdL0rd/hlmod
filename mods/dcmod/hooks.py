@@ -229,6 +229,40 @@ def hook_file_delete(context: HookContext[[Any], None], name: Any) -> None:
         events.save_deleted.emit(slot)
 
 
+# -- hxbit serialisation --------------------------------------------------------
+# `endSave`'s `savePosition` and `beginLoad`'s `position` are optional primitives, so they arrive
+# as `HlRef` (or `None` when omitted); the same reference is passed on to the game.
+
+def _ref_value(ref: Any) -> int:
+    return 0 if ref is None else int(ref.value if hasattr(ref, "value") else ref)
+
+
+@hook("hxbit.Serializer.beginSave", optional=True, safe=True)
+def hook_serializer_begin_save(context: HookContext[[Any], None], this: Any) -> None:
+    context.call_next(this)
+    events.serialize_begin_save.emit(this)
+
+
+@hook("hxbit.Serializer.endSave", optional=True, safe=True)
+def hook_serializer_end_save(context: HookContext[[Any, Any], Any], this: Any, position: Any) -> Any:
+    data = context.call_next(this, position)
+    events.serialize_end_save.emit(this, data, _ref_value(position))
+    return data
+
+
+@hook("hxbit.Serializer.beginLoad", optional=True, safe=True)
+def hook_serializer_begin_load(context: HookContext[[Any, Any, Any], None], this: Any, data: Any,
+                               position: Any) -> None:
+    events.serialize_begin_load.emit(this, data, _ref_value(position))
+    context.call_next(this, data, position)
+
+
+@hook("hxbit.Serializer.endLoad", optional=True, safe=True)
+def hook_serializer_end_load(context: HookContext[[Any], None], this: Any) -> None:
+    events.serialize_end_load.emit(this)
+    context.call_next(this)
+
+
 # -- localisation, weapons, menu ----------------------------------------------
 
 @hook("$Lang.getTexts", optional=True, safe=True)
