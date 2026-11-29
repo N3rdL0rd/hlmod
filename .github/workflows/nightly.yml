@@ -148,8 +148,12 @@ jobs:
       if: runner.os == 'Windows' && matrix.compiler == 'mingw'
       shell: msys2 {0}
       run: |
+          # Without this the msys2 shell's PATH wins and FindPython picks the
+          # runner image's default Python (e.g. 3.15), so hl.exe imports a
+          # pythonXXX.dll the artifact never ships.
           cmake -S hlmod-hl -B hlmod-hl/build -G "Ninja" \
             -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DPython_EXECUTABLE:FILEPATH="${{ steps.setup-python.outputs.python-path }}" \
             -DBUILD_TESTING=OFF
 
     - name: Build with CMake (Linux)
