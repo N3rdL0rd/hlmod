@@ -14,6 +14,13 @@ NAMES = ("modcore", "stubs", "stubs.ui", "stubs.h2d", "stubs.pr", "dcmod", "dcmo
 SIBLINGS = ("builds", "console", "debug", "events", "game_command", "globals", "lang", "menu", "persist", "saves", "weapons")
 
 
+class FakeHookContext:
+    """Subscriptable like the real `HookContext[[args], result]` annotations in `hooks.py`."""
+
+    def __class_getitem__(cls, item):
+        return cls
+
+
 class Emitter:
     def __init__(self, calls, name):
         self.calls, self.name = calls, name
@@ -32,7 +39,7 @@ def load_hooks(calls):
         return register
 
     fakes = {name: mock.MagicMock() for name in NAMES}
-    fakes["modcore"] = types.SimpleNamespace(HookContext=object, hook=hook)
+    fakes["modcore"] = types.SimpleNamespace(HookContext=FakeHookContext, hook=hook)
     package = types.ModuleType("dcmod")
     package.__path__ = []
     events = types.SimpleNamespace(**{name: Emitter(calls, name) for name in (
