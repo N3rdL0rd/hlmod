@@ -91,23 +91,11 @@ line becomes one argument and the console says so.
   `--`. A unique match is completed; several matches complete the common prefix
   and are listed.
 
-Both are implemented on top of the dispatch hook on `h2d.Console`; see "How it
-works" for why the game's own `addCommand` is not used.
-
 ## The game's own debug commands
 
-The game registers only `cls`, `gpu`, `pad`, `memorydump`, `toggleUI`, `flags`,
-`inv`, `gif`, `market`, `version`, `rtprofile`, `steam` and `lockItem` by default.
-Its cheat commands are added by `ui.Console.activateDebug()`, which the game calls
-only when its private `Options.debug` field is non-null. That field is always
-reset to null on load, and setting it would also skip the title screen, disable
-the autosave on level change, change starting equipment and show a debug HUD, so
-dcmod calls `activateDebug()` itself instead.
+The game registers cheat commands only in debug mode, which dcmod cannot switch on through the game's own debug option (that option also skips the title screen, disables the autosave on level change, changes starting equipment and shows a debug HUD). dcmod registers the commands itself instead.
 
-Set `game_debug_commands = true` in the `[dcmod]` table of `hlmod.toml` (or the
-"Game debug commands" row of the dcmod options page) and restart: the commands
-below are registered through the game's own `addCommand`, so they appear in the
-game's `/help` and complete with <kbd>Tab</kbd> like any other. Default **off**.
+Set `game_debug_commands = true` in the `[dcmod]` table of `hlmod.toml` (or the "Game debug commands" row of the dcmod options page) and restart: the commands below appear in the game's `/help` and complete with <kbd>Tab</kbd> like any other. Default **off**.
 
 Caveats:
 
@@ -116,8 +104,7 @@ Caveats:
   gated on them (only the game's own mods, training and custom games are). While
   the setting is on, `block_score_submission` is forced on (a warning is printed
   at startup), so no leaderboard score is sent; the other two are your risk.
-- The game's own `game <seed>` writes `Options.debug.seed`, which stays null, so it would fail with a
-  null access; dcmod replaces it, see [`game [seed]`](#game-seed) below.
+- The game's own `game <seed>` fails in this setup, so dcmod replaces it; see [`game [seed]`](#game-seed) below.
 
 | Command (aliases) | Does |
 |---|---|
@@ -144,21 +131,7 @@ Caveats:
 
 ### `game [seed]`
 
-The game's `game` command is `Main.options.debug.seed = seed; options.save(); Main.launchGame(LaunchMode.Debug(...))`.
-`Options.debug` is the only thing that carries the seed: `Main.initGame` reads
-`options.debug.seed` (only for `LaunchMode.Debug`, `useDebug` true) into the local `seed` it hands to
-`User.newGame(seed, level, ...)`, which builds the run's `GameData` (`gameSeed`, from which the level
-generator and loot random streams are seeded). With dcmod's `options.debug == null` the original fails.
-
-With `game_debug_commands` on, dcmod registers its own `game` command (through its console, which is
-consulted before the game's table, so it wins for this name). `options.debug` stays null; the command
-
-* starts the run the title screen's New game starts, `Main.launchGame(LaunchMode.NewGame(false, false), null, null)`
-  (the arguments the game's own `game` passes for the transition), so the title screen, the autosave on level
-  change, the starting equipment and the HUD are all the normal ones;
-* remembers the seed for the one `User.newGame` call that follows; a hook on `User.newGame` swaps its
-  random seed for the remembered one, once (`dcmod.debug.override_seed`). Nothing else in the game reads
-  the seed, and a launch that fails leaves no seed behind.
+With `game_debug_commands` on, `game [seed]` starts the run that the title screen's New game starts, so the title screen, the autosave on level change, the starting equipment and the HUD are all the normal ones. A given seed applies to that one run only; a launch that fails leaves no seed behind.
 
 ```
 /game            -> Starting a new run (random seed)       (the game's behaviour without a seed)
@@ -167,12 +140,7 @@ consulted before the game's table, so it wins for this name). `options.debug` st
 usage: /game [seed:int]
 ```
 
-Live check (real game, `game_debug_commands` on): `/game 31337` printed `Starting a new run with seed 31337`,
-the game logged `New game with seed : 31337` and `Generate level PrisonStart with level seed 31337`,
-`Game.ME.data.gameSeed` read back 31337 and `Main.ME.options.debug` was still null.
-
-The seed is a 32-bit integer. A seed gives the same level layout the same way the game's own
-`game <seed>` and daily runs do; whatever depends on player input or real-time events still differs
+The seed is a 32-bit integer. A seed gives the same level layout the way daily runs do; whatever depends on player input or real-time events still differs
 from run to run.
 
 ## Mirroring logs into the console
@@ -180,24 +148,8 @@ from run to run.
 Set `mirror_logs_to_console = true` in the `[dcmod]` table of `hlmod.toml` (default
 `false`, effective immediately) to show everything logged through
 `modcore.get_logger()` (the `hlmod.*` loggers) in the in-game console too,
-coloured by level. The handler is attached to the `hlmod` logger by `dcmod` and
-removed when `dcmod` unloads or reloads.
+coloured by level. The mirroring stops when `dcmod` unloads or reloads.
 
 ## How it works
 
-`ui.Console` (a subclass of Heaps' `h2d.Console`) has `addCommand(name, help,
-args, callback)`, `showHelp` and `handleCommand`. The game parses arguments itself
-from a fixed list of `{name, type, opt}` records (`AString`, `AInt`, `AFloat`,
-`ABool`, `AEnum`), which cannot express flags, variadics, `--options` or custom
-usage text, and it has no tab completion at all. (Registering through `addCommand` does work from Python, with a `hlmod.make_callback` closure and an `args` array borrowed from an existing command, but the game then ignores extra words and hands the callback no raw line.) So `dcmod` keeps its own table and
-hooks three methods:
-
-- `h2d.Console.handleCommand`: a line naming one of our commands is parsed and run
-  by us (and added to the console's history); anything else falls through.
-- `h2d.Console.showHelp`: after the game's list, or instead of it for one of our
-  commands, our help lines are printed.
-- `h2d.Console.handleKey`: <kbd>Tab</kbd> runs completion.
-
-The pure-Python parts (tokenizer, signature specs, usage, completion candidates)
-live in `dcmod/_console_args.py` and are unit tested in
-`tests/framework/test_dcmod_console.py`.
+The game's own console cannot express flags, variadics, `--options` or custom usage text, and has no tab completion. dcmod keeps its own command table and parser, and takes over command dispatch, help and <kbd>Tab</kbd> for the console. A line naming one of your commands is parsed and run by dcmod and added to the console's history; anything else goes to the game.
