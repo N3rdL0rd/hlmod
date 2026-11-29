@@ -48,7 +48,7 @@ from typing import Any, overload
 
 from heaps import cdb
 from heaps.cdb import CastleDB
-from modcore import Registration, current_mod
+from modcore import Registration, current_mod, persist as _persist
 
 from . import builds as _builds
 from . import data as _data
@@ -118,9 +118,15 @@ def item_id(item: Any) -> str | None:
 
 
 def create(hero: Any, item: Any) -> Any | None:
-    """A registered weapon for `item`, or None if its id is not registered."""
+    """A registered weapon for `item`, or None if its id is not registered. A weapon whose class
+    is registered with `dcmod.persist` gets its stored state back."""
     entry = _factories.get(item_id(item) or "")
-    return None if entry is None else entry[0](hero, item)
+    if entry is None:
+        return None
+    weapon = entry[0](hero, item)
+    if weapon is not None:
+        _persist.restore_if_registered(weapon)
+    return weapon
 
 
 # -- the game's id -> class table ----------------------------------------------

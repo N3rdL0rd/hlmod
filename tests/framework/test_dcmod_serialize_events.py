@@ -11,7 +11,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 NAMES = ("modcore", "stubs", "stubs.ui", "stubs.h2d", "stubs.pr", "dcmod", "dcmod.settings", "dcmod.util")
-SIBLINGS = ("builds", "console", "debug", "events", "game_command", "globals", "lang", "menu", "saves", "weapons")
+SIBLINGS = ("builds", "console", "debug", "events", "game_command", "globals", "lang", "menu", "persist", "saves", "weapons")
 
 
 class Emitter:

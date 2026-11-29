@@ -54,7 +54,8 @@ state lives beside it: one JSON file per mod per slot
 (`hlmod_data/<mod id>/slots/<slot>.json`), kept in step with the game - copy a
 slot and your data is copied, delete one and it goes with it. `saves.data()`
 returns a [`Store`](./storage-and-scheduling.md) for the current slot;
-`saves.current_slot()` tells you which.
+`saves.current_slot()` tells you which. [`dcmod.persist`](./dcmod-persist.md) builds on it to
+keep Python-only attributes of weapon and item subclasses across save and load.
 
 ## Game data (`dcmod.data`)
 

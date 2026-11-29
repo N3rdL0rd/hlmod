@@ -248,5 +248,44 @@ class DefineTests(unittest.TestCase):
         self.assertEqual(_patches, [])
 
 
+class PersistedFactoryTests(unittest.TestCase):
+    """`weapons.create` gives a weapon of a `persist`-registered class its stored state."""
+
+    def setUp(self):
+        from modcore import persist
+        self.persist = persist
+        self.store = {}
+        persist.set_backend(lambda mod_id: self.store.setdefault(mod_id, {}))
+        self.addCleanup(persist.set_backend, None)
+        self.addCleanup(persist._entries.clear)
+        self.addCleanup(weapons._factories.clear)
+
+    @staticmethod
+    def item(item_id):
+        return types.SimpleNamespace(_itemData={"id": item_id}, kind=None)
+
+    def test_factory_built_weapon_is_restored_by_identity(self):
+        class Charged(_Weapon):
+            __persist__ = ("charges",)
+            charges = 0
+
+            def persist_key(self):
+                return self.args[1]._key
+
+        self.persist.register(Charged, owner="m", name="Charged")
+        weapons.register("Charged", lambda hero, item: Charged(hero, item))
+        self.store["m"] = {self.persist.STORE_KEY: {"v": 1, "classes": {"Charged": {"k1": {"charges": 9}}}}}
+        stored, other = self.item("Charged"), self.item("Charged")
+        stored._key, other._key = "k1", "k2"
+        self.assertEqual(weapons.create(None, stored).charges, 9)
+        self.assertEqual(weapons.create(None, other).charges, 0)
+
+    def test_unregistered_classes_and_factories_returning_none_are_untouched(self):
+        weapons.register("Plain", lambda hero, item: _Weapon(hero, item))
+        weapons.register("Nothing", lambda hero, item: None)
+        self.assertIsInstance(weapons.create(None, self.item("Plain")), _Weapon)
+        self.assertIsNone(weapons.create(None, self.item("Nothing")))
+
+
 if __name__ == "__main__":
     unittest.main()
